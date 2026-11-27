@@ -17,6 +17,7 @@ const https = require('https');
 
 const LIMITE_POR_ENDERECO = 30;          // conexões abertas ao mesmo tempo vindas do mesmo aparelho
 const RECARREGAR_CERTIFICADO_MS = 60_000;
+const AVISO_REPETIDO_MS = 60_000;        // o mesmo aviso do mesmo aparelho só volta ao log depois de 1 minuto
 
 function configDoTempoRealDireto(env = process.env) {
   const porta = Number(String(env.TEMPO_REAL_PORTA || '').trim());
@@ -67,26 +68,40 @@ function iniciarTempoRealDireto({ wss, config = configDoTempoRealDireto(), log =
   }
 
   const porEndereco = new Map();
+  const avisados = new Map();
+  // Diz no log por que um aparelho não conseguiu a porta direta (ele vai pelo IIS), sem repetir a cada tentativa
+  const avisar = (endereco, motivo) => {
+    const chave = `${endereco}|${motivo}`;
+    const agora = Date.now();
+    if (agora - (avisados.get(chave) || 0) < AVISO_REPETIDO_MS) return;
+    avisados.set(chave, agora);
+    if (avisados.size > 500) avisados.clear();
+    log.log(`⚠️ [TEMPO REAL] Porta direta recusada para ${endereco}: ${motivo}`);
+  };
   const servidor = estado.servidor;
   servidor.on('upgrade', (req, socket, head) => {
+    const endereco = req.socket.remoteAddress || '?';
     let url;
     try {
       url = new URL(req.url, 'https://pulyn');
     } catch {
+      avisar(endereco, 'endereço inválido');
       recusar(socket, 400, 'Bad Request');
       return;
     }
     if (url.pathname !== '/' || url.searchParams.get('scope') !== 'multi') {
+      avisar(endereco, `pedido que não é a conexão das telas (${url.pathname})`);
       recusar(socket, 400, 'Bad Request');
       return;
     }
     if (!origemPermitida(req.headers.origin, req.headers.host)) {
+      avisar(endereco, `página de outro endereço (origem ${req.headers.origin || 'nenhuma'}, servidor ${req.headers.host || '?'})`);
       recusar(socket, 403, 'Forbidden');
       return;
     }
-    const endereco = req.socket.remoteAddress || '?';
     const abertas = porEndereco.get(endereco) || 0;
     if (abertas >= LIMITE_POR_ENDERECO) {
+      avisar(endereco, `mais de ${LIMITE_POR_ENDERECO} conexões abertas`);
       recusar(socket, 429, 'Too Many Requests');
       return;
     }
@@ -100,7 +115,10 @@ function iniciarTempoRealDireto({ wss, config = configDoTempoRealDireto(), log =
       wss.emit('connection', ws, req);
     });
   });
-  servidor.on('tlsClientError', () => { /* aparelho que não confia no certificado: ele volta sozinho pelo IIS */ });
+  // Aparelho que não confia no certificado (CA do Pulyn não instalada): ele volta sozinho pelo IIS
+  servidor.on('tlsClientError', (erro, socket) => {
+    avisar(socket?.remoteAddress || '?', `o aparelho recusou o certificado (${erro.code || erro.message})`);
+  });
   servidor.on('clientError', (_erro, socket) => socket.destroy());
   servidor.on('error', (erro) => {
     estado.ativo = false;

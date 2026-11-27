@@ -352,6 +352,7 @@ async function conectarConexaoUnica(ws, url, wsUser, req) {
   });
   if (!conexao.ok) {
     if (conexao.erro) console.error('❌ Erro ao autorizar a conexão única:', conexao.erro.message);
+    console.log(`⚠️ Conexão única recusada ${req?.viaDireta ? 'na porta direta' : 'pelo IIS'}: ${conexao.motivo}`);
     ws.close(conexao.codigo, conexao.motivo);
     return;
   }
@@ -391,7 +392,11 @@ async function conectarConexaoUnica(ws, url, wsUser, req) {
     type: 'TEMPO_REAL_CONECTADO',
     payload: { eventos: [...conexao.eventos], empresa: conexao.empresa, dados: conexao.dados },
   }));
-  console.log(`✅ Conexão única ${ws.viaDireta ? 'DIRETA' : 'pelo IIS'}: ${wsUser.email} (${wsUser.role}) eventos=[${[...conexao.eventos].join(',')}] empresa=${conexao.empresa} dados=${conexao.dados}. Total: ${wss.clients.size}`);
+  const motivoDoIis = ws.viaDireta ? '' : ({
+    falhou: ' (a porta direta falhou neste aparelho)',
+    desligada: ' (a tela não viu porta direta)',
+  }[url.searchParams.get('direta')] || '');
+  console.log(`✅ Conexão única ${ws.viaDireta ? 'DIRETA' : 'pelo IIS'}${motivoDoIis}: ${wsUser.email} (${wsUser.role}) eventos=[${[...conexao.eventos].join(',')}] empresa=${conexao.empresa} dados=${conexao.dados}. Total: ${wss.clients.size}`);
 }
 
 // WebSocket Connection com Rooms
