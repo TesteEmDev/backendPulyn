@@ -90,7 +90,7 @@ try {
     }
 
     Etapa 'Firewall e tarefa de backup' {
-        foreach ($regra in 'Pulyn HTTPS', 'Pulyn HTTP UHF') {
+        foreach ($regra in 'Pulyn HTTPS', 'Pulyn HTTP UHF', 'Pulyn tempo real') {
             if (Get-NetFirewallRule -DisplayName $regra -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -DisplayName $regra; Escrever-Ok ('regra "' + $regra + '" removida') }
         }
         $tarefa = 'Pulyn - backup do banco'

@@ -115,6 +115,7 @@ const { checkGameStartRequirements } = require('./utils/gameRequirements');
 const { verifyToken, requireRole, isMaster } = require('./utils/middleware');
 const { eventoDaFamilia } = require('./utils/acessoEventoFamilia');
 const { lerAssinaturas, prepararConexaoUnica, recebeEvento } = require('./utils/conexaoUnica');
+const { iniciarTempoRealDireto } = require('./utils/tempoRealDireto');
 const WS_JWT_SECRET = process.env.JWT_SECRET || 'sua-chave-secreta-super-segura-2026';
 const {
   TREASURE_GAME_TYPE,
@@ -152,6 +153,7 @@ const WS_AUTH_PROTOCOL = 'pulyn-auth';
 const wss = new WebSocket.Server({ 
   server,
   perMessageDeflate: false,
+  maxPayload: 64 * 1024,   // as telas só mandam mensagens pequenas
   handleProtocols: (protocols) => protocols.has(WS_AUTH_PROTOCOL) ? WS_AUTH_PROTOCOL : undefined,
   // Permitir conexões de diferentes domínios (CORS para WebSocket)
   verifyClient: (info) => {
@@ -341,7 +343,7 @@ async function eventoAutorizadoNoTempoReal(usuario, eventoId) {
 }
 
 // Conexão única da aba (?scope=multi): confere o que ela pediu, marca a conexão e manda as boas-vindas de cada parte.
-async function conectarConexaoUnica(ws, url, wsUser) {
+async function conectarConexaoUnica(ws, url, wsUser, req) {
   const assinaturas = lerAssinaturas(url);
   const conexao = await prepararConexaoUnica({
     assinaturas,
@@ -355,6 +357,7 @@ async function conectarConexaoUnica(ws, url, wsUser) {
   }
 
   ws.conexaoUnica = true;
+  ws.viaDireta = Boolean(req?.viaDireta);   // porta própria do tempo real (utils/tempoRealDireto.js) ou pelo IIS
   ws.eventos = conexao.eventos;
   ws.eventoId = 'conexao-unica';
   ws.companyId = wsUser.empresaId;
@@ -388,7 +391,7 @@ async function conectarConexaoUnica(ws, url, wsUser) {
     type: 'TEMPO_REAL_CONECTADO',
     payload: { eventos: [...conexao.eventos], empresa: conexao.empresa, dados: conexao.dados },
   }));
-  console.log(`✅ Conexão única: ${wsUser.email} (${wsUser.role}) eventos=[${[...conexao.eventos].join(',')}] empresa=${conexao.empresa} dados=${conexao.dados}. Total: ${wss.clients.size}`);
+  console.log(`✅ Conexão única ${ws.viaDireta ? 'DIRETA' : 'pelo IIS'}: ${wsUser.email} (${wsUser.role}) eventos=[${[...conexao.eventos].join(',')}] empresa=${conexao.empresa} dados=${conexao.dados}. Total: ${wss.clients.size}`);
 }
 
 // WebSocket Connection com Rooms
@@ -416,7 +419,7 @@ wss.on('connection', async (ws, req) => {
 
   // Conexão única da aba: evento, controle da empresa e canal de dados numa conexão só (utils/conexaoUnica.js)
   if (url.searchParams.get('scope') === 'multi') {
-    await conectarConexaoUnica(ws, url, wsUser);
+    await conectarConexaoUnica(ws, url, wsUser, req);
     return;
   }
 
@@ -562,6 +565,14 @@ wss.on('connection', async (ws, req) => {
   ws.on('error', (err) => {
     console.error('❌ Erro WebSocket:', err.message);
   });
+});
+
+// Porta própria do tempo real (utils/tempoRealDireto.js): as telas perguntam aqui se podem conectar direto, sem
+// passar pelo IIS. null = não há porta direta (nuvem, ou desligada no .env): conectam pelo caminho de sempre.
+const tempoRealDireto = iniciarTempoRealDireto({ wss });
+app.get('/api/tempo-real', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ porta: tempoRealDireto.ativo ? tempoRealDireto.porta : null });
 });
 
 // Health Check
@@ -2470,6 +2481,7 @@ async function shutdown(signal) {
   clearInterval(eventLifecycleInterval);
   clearInterval(braceletReleaseInterval);
   wss.clients.forEach((cliente) => cliente.close(1001, 'Servidor reiniciando'));
+  tempoRealDireto.fechar();
 
   server.close(() => {
     console.log('✅ Servidor HTTP encerrado');

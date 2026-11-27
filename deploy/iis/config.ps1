@@ -19,6 +19,8 @@ $NomePool     = 'Pulyn'
 $NomeServico  = 'PulynBackend'
 $PortaBackend = 3100                            # so escuta em 127.0.0.1; quem fala com a rede e o IIS
 $PortaHttps   = 443
+$PortaTempoReal = 8443                          # tempo real das telas direto no backend, sem passar pelo IIS (o IIS do
+                                                # Windows 10/11 so atende 10 pedidos ao mesmo tempo). .env: TEMPO_REAL_PORTA
 
 $BancoProd    = 'AdvPulyn'
 $BancoOrigem  = 'AdvPulynDev'
@@ -205,6 +207,9 @@ function Modelo-Env {
     $m += [pscustomobject]@{ Chave = 'NODE_ENV'; Padrao = 'production' }
     $m += [pscustomobject]@{ Chave = 'PORT'; Padrao = [string]$PortaBackend; Nota = 'Porta do Node (o IIS repassa para ela). Se mudar, mude tambem o web.config.' }
     $m += [pscustomobject]@{ Chave = 'HOST'; Padrao = '127.0.0.1' }
+    $m += [pscustomobject]@{ Chave = 'TEMPO_REAL_PORTA'; Padrao = ''; Nota = 'Porta do tempo real direto (sem passar pelo IIS). Preenchida pelo 04-publicar.ps1; 0 = desligada (as telas usam o IIS).' }
+    $m += [pscustomobject]@{ Chave = 'TEMPO_REAL_PFX'; Padrao = ''; Nota = 'Copia do certificado do site para a porta do tempo real (o 04-publicar.ps1 exporta).' }
+    $m += [pscustomobject]@{ Chave = 'TEMPO_REAL_PFX_SENHA'; Padrao = '' }
     $m += [pscustomobject]@{ Chave = 'FRONTEND_URL'; Padrao = ''; Nota = 'Endereco do site, usado nos QR codes e nos convites de familia. Se o IP mudar, use trocar-rede.ps1.' }
     $m += [pscustomobject]@{ Chave = 'CHECKPOINT_SERVER_URL'; Padrao = ''; Nota = 'Endereco que os checkpoints usam para falar com o servidor (ex.: https://192.168.0.50). Vazio: descobre sozinho.' }
     $m += [pscustomobject]@{ Chave = 'EVENT_TIMEZONE'; Padrao = 'America/Sao_Paulo'; Nota = 'Fuso horario dos eventos.' }
@@ -269,4 +274,55 @@ function Completar-Env($arquivo) {
              ' (valor vazio = o sistema usa o padrao) ---' + "`r`n" + ($novas -join "`r`n") + "`r`n"
     [IO.File]::AppendAllText($arquivo, $bloco, (New-Object Text.UTF8Encoding($false)))
     return $qtd
+}
+
+# Troca o valor de uma chave do .env (acrescenta no fim se ela nao existir). As outras linhas ficam como estao.
+function Definir-Env($arquivo, $chave, $valor) {
+    $texto = if (Test-Path $arquivo) { [IO.File]::ReadAllText($arquivo) } else { '' }
+    $padrao = '(?m)^(\s*' + [regex]::Escape($chave) + '\s*=).*?(\r?)$'
+    if ([regex]::IsMatch($texto, $padrao)) {
+        $texto = [regex]::Replace($texto, $padrao, { param($m) $m.Groups[1].Value + $valor + $m.Groups[2].Value })
+    } else {
+        if ($texto -and -not $texto.EndsWith("`n")) { $texto += "`r`n" }
+        $texto += ($chave + '=' + $valor + "`r`n")
+    }
+    Gravar-TextoUtf8 $arquivo $texto
+}
+
+# Porta propria do tempo real (backend utils/tempoRealDireto.js): exporta uma copia do certificado do site (com a chave)
+# para C:\Pulyn\certs\tempo-real.pfx, legivel so pelo sistema (o servico roda como SYSTEM) e pelos administradores,
+# grava porta/arquivo/senha no .env e libera a porta no firewall so para a rede local. Rode com o servico parado ou
+# reinicie depois. Se algo falhar, so avisa: as telas continuam pelo IIS, como antes.
+function Preparar-TempoRealDireto($cert, $envProd) {
+    $porta = Ler-Env $envProd 'TEMPO_REAL_PORTA'
+    if ($porta -eq '0') { Escrever-Ok 'desligado no .env (TEMPO_REAL_PORTA=0): as telas usam o IIS'; return }
+    if (-not $porta) { $porta = [string]$PortaTempoReal }
+    try {
+        $outro = Get-NetTCPConnection -State Listen -LocalPort ([int]$porta) -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($outro) {
+            $nomeProc = (Get-Process -Id $outro.OwningProcess -ErrorAction SilentlyContinue).ProcessName
+            if ($nomeProc -ne 'node') {
+                Escrever-Aviso ('a porta ' + $porta + ' ja e usada por "' + $nomeProc + '": as telas usam o IIS. Escolha outra em TEMPO_REAL_PORTA no .env e rode de novo.')
+                return
+            }
+        }
+        if (-not $cert.HasPrivateKey) { Escrever-Aviso 'o certificado do site nao tem a chave privada: as telas usam o IIS.'; return }
+        if (-not (Test-Path $Certs)) { New-Item -ItemType Directory -Path $Certs | Out-Null }
+        $pfx = Join-Path $Certs 'tempo-real.pfx'
+        $senha = Ler-Env $envProd 'TEMPO_REAL_PFX_SENHA'
+        if (-not $senha) { $senha = Novo-Segredo }
+        Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $senha -AsPlainText -Force) -Force | Out-Null
+        # So o sistema (SYSTEM, que roda o servico) le; administradores controlam. Sem heranca da pasta.
+        & icacls $pfx /inheritance:r /grant:r '*S-1-5-18:(R)' '*S-1-5-32-544:(F)' | Out-Null
+        if ($LASTEXITCODE -ne 0) { $global:LASTEXITCODE = 0; throw 'nao consegui restringir a permissao do arquivo do certificado' }
+        Definir-Env $envProd 'TEMPO_REAL_PORTA' $porta
+        Definir-Env $envProd 'TEMPO_REAL_PFX' $pfx
+        Definir-Env $envProd 'TEMPO_REAL_PFX_SENHA' $senha
+        $regra = 'Pulyn tempo real'
+        if (Get-NetFirewallRule -DisplayName $regra -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -DisplayName $regra }
+        New-NetFirewallRule -DisplayName $regra -Direction Inbound -Protocol TCP -LocalPort ([int]$porta) -Action Allow -Profile Any -RemoteAddress LocalSubnet | Out-Null
+        Escrever-Ok ('porta ' + $porta + ' pronta (certificado em ' + $pfx + ', firewall so para a rede local)')
+    } catch {
+        Escrever-Aviso ('tempo real direto nao configurado (' + $_.Exception.Message + '): as telas usam o IIS.')
+    }
 }

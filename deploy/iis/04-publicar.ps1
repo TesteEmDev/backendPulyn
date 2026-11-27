@@ -83,6 +83,10 @@ if ((Test-Path $marca) -and ((Get-Content $marca -Raw).Trim() -eq $lockHash)) {
     Escrever-Ok 'dependencias instaladas'
 }
 
+# ---------------------------------------------------------------- tempo real direto
+Escrever-Passo ('Tempo real direto (porta propria, sem passar pelo IIS)')
+Preparar-TempoRealDireto $cert $envProd
+
 # ---------------------------------------------------------------- servico do Windows
 Escrever-Passo 'Servico do Windows (WinSW)'
 if (-not (Test-Path $exeServico)) {
@@ -200,6 +204,12 @@ $env:NODE_PATH = Join-Path $Backend 'node_modules'
 & node (Join-Path $PSScriptRoot 'testar-websocket.js') ('wss://127.0.0.1:' + $PortaHttps + '/')
 if ($LASTEXITCODE -ne 0) { Escrever-Aviso 'WebSocket nao passou: veja README-IIS.md (secao WebSocket).' }
 $global:LASTEXITCODE = 0
+$portaDireta = Ler-Env $envProd 'TEMPO_REAL_PORTA'
+if ($portaDireta -and $portaDireta -ne '0') {
+    & node (Join-Path $PSScriptRoot 'testar-websocket.js') ('wss://127.0.0.1:' + $portaDireta + '/?scope=multi')
+    if ($LASTEXITCODE -ne 0) { Escrever-Aviso ('a porta direta ' + $portaDireta + ' nao respondeu: as telas vao usar o IIS (veja o log do backend).') }
+    $global:LASTEXITCODE = 0
+}
 Remove-Item Env:\NODE_PATH -ErrorAction SilentlyContinue
 
 $ip = Obter-IpLan
