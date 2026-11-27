@@ -114,6 +114,7 @@ const { getGameState, saveGameState } = require('./utils/gameState');
 const { checkGameStartRequirements } = require('./utils/gameRequirements');
 const { verifyToken, requireRole, isMaster } = require('./utils/middleware');
 const { eventoDaFamilia } = require('./utils/acessoEventoFamilia');
+const { lerAssinaturas, prepararConexaoUnica, recebeEvento } = require('./utils/conexaoUnica');
 const WS_JWT_SECRET = process.env.JWT_SECRET || 'sua-chave-secreta-super-segura-2026';
 const {
   TREASURE_GAME_TYPE,
@@ -225,8 +226,8 @@ global.broadcastToEvent = (eventoId, message) => {
   const msgStr = typeof message === 'string' ? message : JSON.stringify(message);
   
   wss.clients.forEach((cliente) => {
-    if (cliente.readyState === 1
-      && String(cliente.eventoId || '').trim().toLowerCase() === String(eventoId || '').trim().toLowerCase()) {
+    // A conexão única de cada aba pode acompanhar mais de um evento (utils/conexaoUnica.js)
+    if (cliente.readyState === 1 && recebeEvento(cliente, eventoId)) {
       cliente.send(msgStr);
     }
   });
@@ -322,6 +323,74 @@ function getWebSocketToken(req, url) {
   return protocolToken || url.searchParams.get('token');
 }
 
+// O evento é deste usuário? As mesmas regras das conexões antigas por evento: família pelo acesso dela, kiosk só em
+// evento da empresa que ainda não acabou, os demais em qualquer evento da empresa. (O master nem chega a consultar.)
+async function eventoAutorizadoNoTempoReal(usuario, eventoId) {
+  if (usuario.role === 'family') return Boolean(await eventoDaFamilia(usuario, eventoId));
+  const evento = await queryOne(
+    `SELECT eventoId, status FROM "evento"
+     WHERE LOWER("eventoId") = LOWER(@eventoId)
+       AND LOWER(empresaId) = LOWER(@empresaId)`,
+    { eventoId, empresaId: usuario.empresaId }
+  );
+  if (!evento) return false;
+  if (KIOSK_ROLES.has(usuario.role)) {
+    return !['completed', 'cancelled', 'canceled', 'finished'].includes(String(evento.status || 'scheduled').toLowerCase());
+  }
+  return true;
+}
+
+// Conexão única da aba (?scope=multi): confere o que ela pediu, marca a conexão e manda as boas-vindas de cada parte.
+async function conectarConexaoUnica(ws, url, wsUser) {
+  const assinaturas = lerAssinaturas(url);
+  const conexao = await prepararConexaoUnica({
+    assinaturas,
+    usuario: wsUser,
+    autorizarEvento: (eventoId) => eventoAutorizadoNoTempoReal(wsUser, eventoId),
+  });
+  if (!conexao.ok) {
+    if (conexao.erro) console.error('❌ Erro ao autorizar a conexão única:', conexao.erro.message);
+    ws.close(conexao.codigo, conexao.motivo);
+    return;
+  }
+
+  ws.conexaoUnica = true;
+  ws.eventos = conexao.eventos;
+  ws.eventoId = 'conexao-unica';
+  ws.companyId = wsUser.empresaId;
+  ws.user = wsUser;
+  ws.controlScope = conexao.empresa;
+  ws.canalDados = conexao.dados;
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('error', (err) => console.error('❌ Erro WebSocket:', err.message));
+  ws.on('close', () => console.log(`❌ Conexão única desconectada (${wsUser.email}). Total: ${wss.clients.size}`));
+
+  if (conexao.empresa) {
+    try {
+      const activeEvent = await getActiveEvent(wsUser.empresaId);
+      ws.send(JSON.stringify({
+        type: 'EVENT_SELECTED',
+        payload: {
+          eventoId: activeEvent?.id || null,
+          eventName: activeEvent?.name || null,
+          eventStatus: activeEvent?.status || null,
+        },
+      }));
+    } catch (error) {
+      console.error('❌ Erro ao carregar evento selecionado no WebSocket:', error.message);
+      ws.close(1011, 'Não foi possível carregar o evento selecionado');
+      return;
+    }
+  }
+  if (conexao.dados) ws.send(JSON.stringify({ type: 'DADOS_CONECTADO' }));
+  ws.send(JSON.stringify({
+    type: 'TEMPO_REAL_CONECTADO',
+    payload: { eventos: [...conexao.eventos], empresa: conexao.empresa, dados: conexao.dados },
+  }));
+  console.log(`✅ Conexão única: ${wsUser.email} (${wsUser.role}) eventos=[${[...conexao.eventos].join(',')}] empresa=${conexao.empresa} dados=${conexao.dados}. Total: ${wss.clients.size}`);
+}
+
 // WebSocket Connection com Rooms
 wss.on('connection', async (ws, req) => {
   // Extrair eventoId da URL query string
@@ -343,6 +412,12 @@ wss.on('connection', async (ws, req) => {
       ws.close(1008, 'Token WebSocket inválido');
       return;
     }
+  }
+
+  // Conexão única da aba: evento, controle da empresa e canal de dados numa conexão só (utils/conexaoUnica.js)
+  if (url.searchParams.get('scope') === 'multi') {
+    await conectarConexaoUnica(ws, url, wsUser);
+    return;
   }
 
   // Canal de dados: só recebe avisos "o assunto X mudou" (nunca dados) e não envia nada ao servidor
