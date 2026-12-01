@@ -584,7 +584,9 @@ router.post('/', async (req, res) => {
     // scan, HP, vencedor e leitura na mesma transação.
     if (monsterSession) {
       let monsterResult = null;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      // As leituras da mesma equipe já esperam a vez (utils/monster.js); as tentativas extras são só reserva
+      const TENTATIVAS_MONSTRO = 5;
+      for (let attempt = 0; attempt < TENTATIVAS_MONSTRO; attempt += 1) {
         try {
           monsterResult = await withTransaction(async (tx) => {
             const result = await processMonsterScan({
@@ -624,7 +626,11 @@ router.post('/', async (req, res) => {
             // esta transação aguardava o lock/índice único.
             const processedAfterConflict = await findProcessedReading(leituraId, checkpoint);
             if (processedAfterConflict) return await sendProcessedReading(res, processedAfterConflict);
-            if (attempt < 2) continue;
+            if (attempt < TENTATIVAS_MONSTRO - 1) {
+              // Pausa curta e aleatória: as leituras que colidiram não tentam de novo todas no mesmo instante
+              await new Promise((resolve) => setTimeout(resolve, 20 + Math.floor(Math.random() * 60) * (attempt + 1)));
+              continue;
+            }
           }
           throw error;
         }
