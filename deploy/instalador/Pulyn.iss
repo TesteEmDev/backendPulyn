@@ -475,7 +475,7 @@ begin
   PaginaModo := CreateInputOptionPage(wpWelcome, 'O que você quer fazer?', Situacao,
     'Escolha uma opção e clique em Avançar.', True, False);
   PaginaModo.Add('Primeira instalação' + #13#10 + 'Instala o Pulyn completo: banco de dados novo, servidor, telas e certificado HTTPS.');
-  PaginaModo.Add('Atualizar pela internet (GitHub)' + #13#10 + 'Como o comando atualizar: baixa do GitHub só o que mudou, faz backup do banco e publica. Dados, senhas e certificado continuam os mesmos.');
+  PaginaModo.Add('Atualizar pela internet' + #13#10 + 'Baixa a versão mais nova do Pulyn (só o que mudou), faz backup do banco e publica. Dados, senhas e certificado continuam os mesmos.');
   PaginaModo.Add('Atualizar com este instalador (sem internet)' + #13#10 + 'Publica a versão {#Versao} que veio dentro deste arquivo, com backup do banco antes.');
   if TemAnterior then
     PaginaModo.Add('Voltar à versão anterior' + #13#10 + 'Volta para a versão que estava no ar antes da última atualização (' + VersaoAnterior + '). Não precisa de internet. Os dados continuam como estão.')
@@ -670,7 +670,7 @@ begin
         'Os backups continuam em C:\Pulyn\backups.'
     else if Modo = MODO_ATUALIZAR_GITHUB then
       WizardForm.FinishedLabel.Caption :=
-        'O Pulyn está com a versão mais nova do GitHub.' + #13#10#13#10 +
+        'O Pulyn está com a versão mais nova.' + #13#10#13#10 +
         'Da próxima vez, basta usar o atalho "Atualizar Pulyn" da área de trabalho.' + #13#10 +
         'Os tablets e as placas continuam funcionando sem mudar nada.'
     else if Modo = MODO_VOLTAR then
@@ -704,11 +704,11 @@ begin
   end
   else if Modo = MODO_ATUALIZAR_GITHUB then
   begin
-    Result := 'ATUALIZAR o Pulyn pela internet (GitHub, branch main)';
+    Result := 'ATUALIZAR o Pulyn pela internet';
     if VersaoInstalada <> '' then Result := Result + NewLine + NewLine + 'Instalada: ' + VersaoInstalada;
     Result := Result + NewLine + NewLine +
       'O que acontece:' + NewLine +
-      '- baixa do GitHub só o que mudou (na primeira vez, o código todo);' + NewLine +
+      '- baixa só o que mudou (na primeira vez, o sistema todo);' + NewLine +
       '- se não houver nada novo, para e avisa;' + NewLine +
       '- backup do banco, compilação das telas e publicação.' + NewLine + NewLine +
       'Precisa de internet. Dados, senhas e certificado continuam os mesmos.' + TextoEmpresa(NewLine);
@@ -787,7 +787,7 @@ procedure AtualizarPeloGithub;
 var
   Parametros: string;
 begin
-  WizardForm.StatusLabel.Caption := 'Atualizando o Pulyn pelo GitHub...';
+  WizardForm.StatusLabel.Caption := 'Atualizando o Pulyn...';
   ExtractTemporaryFile('config.ps1');
   ExtractTemporaryFile('backup-banco.ps1');
   ExtractTemporaryFile('atualizar-github.ps1');

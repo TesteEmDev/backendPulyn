@@ -149,7 +149,7 @@ foreach ($a in $arquivosIis) { Copy-Item (Join-Path $PastaIis $a) (Join-Path $pa
 Copy-Item $MinGitZip (Join-Path $montagem 'extras\MinGit.zip')
 [IO.File]::WriteAllText((Join-Path $pacote 'VERSAO.txt'), (
     'Pulyn ' + $Versao + "`r`n" +
-    'Origem ' + $origemTexto + "`r`n" +
+    'Origem ' + $(if ($Origem -eq 'GitHub') { 'internet' } else { $origemTexto }) + "`r`n" +
     'BackEnd ' + $Branch + ' @ ' + $commitBack + "`r`n" +
     'FrontEnd ' + $BranchFront + ' @ ' + $commitFront + "`r`n" +
     'Gerado em ' + (Get-Date -Format 'yyyy-MM-dd HH:mm') + "`r`n"))

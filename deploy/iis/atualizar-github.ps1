@@ -160,7 +160,7 @@ try {
     if (-not (Test-Path $pacote)) { New-Item -ItemType Directory -Path $pacote | Out-Null }
     Gravar-TextoUtf8 $ArquivoVersao (
         'Pulyn atualizado em ' + (Get-Date -Format 'dd/MM/yyyy HH:mm') + "`r`n" +
-        "Origem GitHub`r`n" +
+        "Origem internet`r`n" +
         'BackEnd ' + $Branch + ' @ ' + $back.Depois.Substring(0, 7) + "`r`n" +
         'FrontEnd ' + $Branch + ' @ ' + $front.Depois.Substring(0, 7) + "`r`n")
 
