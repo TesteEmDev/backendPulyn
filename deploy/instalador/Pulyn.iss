@@ -109,6 +109,7 @@ var
   PaginaEmpresa: TInputQueryWizardPage;
   PaginaRemover: TInputOptionWizardPage;
   JaInstalado: Boolean;
+  BancoGuardado: Boolean;   // desinstalado sem apagar o banco: ficou só o .env (a Primeira instalação volta com os dados)
   TemRestos: Boolean;
   PgInstalado: Boolean;
   VersaoInstalada: string;
@@ -438,7 +439,10 @@ procedure InitializeWizard;
 var
   Situacao: string;
 begin
-  JaInstalado := FileExists('C:\Pulyn\backend\.env');
+  // Instalado = .env E o sistema (a desinstalação que mantém o banco deixa só o .env, com a senha dele)
+  JaInstalado := FileExists('C:\Pulyn\backend\.env') and (FileExists('C:\Pulyn\backend\index.js')
+    or RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\PulynBackend'));
+  BancoGuardado := FileExists('C:\Pulyn\backend\.env') and not JaInstalado;
   TemRestos := JaInstalado or DirExists('C:\Pulyn\backend') or DirExists('C:\Pulyn\site')
     or RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\PulynBackend');
   PgInstalado := FileExists(ExpandConstant('{commonpf64}\PostgreSQL\18\bin\psql.exe'));
@@ -453,7 +457,7 @@ begin
   EmpresaAtual := '';
   NuvemAtual := '';
   SyncLigado := False;
-  if JaInstalado then
+  if JaInstalado or BancoGuardado then
   begin
     EmpresaAtual := LerChaveEnv('SYNC_EMPRESA_ID');
     NuvemAtual := LerChaveEnv('SYNC_NUVEM_URL');
@@ -466,6 +470,8 @@ begin
     if VersaoInstalada <> '' then Situacao := Situacao + ' (' + VersaoInstalada + ')';
     Situacao := Situacao + '. Esta é a versão {#Versao}.';
   end
+  else if BancoGuardado then
+    Situacao := 'Situação deste computador: o Pulyn foi desinstalado, mas os dados ficaram guardados. A primeira instalação volta com os mesmos dados.'
   else if TemRestos then
     Situacao := 'Situação deste computador: há restos de uma instalação do Pulyn que não terminou.'
   else
@@ -557,10 +563,12 @@ end;
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
-  if (PageID = PaginaIp.ID) or (PageID = PaginaPg.ID) then
+  if PageID = PaginaIp.ID then
     Result := Modo <> MODO_INSTALAR
+  else if PageID = PaginaPg.ID then
+    Result := (Modo <> MODO_INSTALAR) or BancoGuardado
   else if PageID = PaginaEmpresa.ID then
-    Result := (Modo <> MODO_INSTALAR) and not EhAtualizacao
+    Result := ((Modo <> MODO_INSTALAR) and not EhAtualizacao) or ((Modo = MODO_INSTALAR) and BancoGuardado)
   else if PageID = PaginaRemover.ID then
     Result := Modo <> MODO_DESINSTALAR;
 end;
@@ -741,8 +749,11 @@ begin
       'Endereço do sistema: https://' + PaginaIp.Values[0] + NewLine;
     if CaixaFixarIp.Checked then
       Result := Result + 'IP: passa de automático para fixo (mesmo IP, máscara, gateway e DNS)' + NewLine;
-    Result := Result + 'Empresa: ' + PaginaEmpresa.Values[0] + ' (dados copiados da nuvem)' + NewLine + NewLine +
-      'O andamento de cada etapa aparece aqui no instalador. Pode levar de 5 a 20 minutos.';
+    if BancoGuardado then
+      Result := Result + 'Dados: volta com os dados que ficaram guardados (o banco não é apagado nem copiado de novo)' + NewLine + NewLine
+    else
+      Result := Result + 'Empresa: ' + PaginaEmpresa.Values[0] + ' (dados copiados da nuvem)' + NewLine + NewLine;
+    Result := Result + 'O andamento de cada etapa aparece aqui no instalador. Pode levar de 5 a 20 minutos.';
   end;
 end;
 

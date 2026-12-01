@@ -48,15 +48,19 @@ Start-Transcript -Path $log -Append | Out-Null
 
 $envProdArquivo = Join-Path $Backend '.env'
 $atualizacao = Test-Path $envProdArquivo
+# Desinstalado sem apagar o banco: ficou so o .env (com a senha do banco). A instalacao segue o caminho da atualizacao
+# (reaproveita o banco e o .env), mas prepara o IIS de novo, porque o site, o servico e o certificado foram removidos.
+$sistemaNoAr = (Test-Path (Join-Path $Backend 'index.js')) -or [bool](Get-Service $NomeServico -ErrorAction SilentlyContinue)
+$reinstalar = $atualizacao -and -not $sistemaNoAr
 $modoErrado = $null
-if ($Modo -eq 'Instalar' -and $atualizacao) { $modoErrado = 'O Pulyn ja esta instalado neste computador. Para publicar uma versao nova, escolha Atualizar.' }
+if ($Modo -eq 'Instalar' -and $atualizacao -and $sistemaNoAr) { $modoErrado = 'O Pulyn ja esta instalado neste computador. Para publicar uma versao nova, escolha Atualizar.' }
 if ($Modo -eq 'Atualizar' -and -not $atualizacao) { $modoErrado = 'O Pulyn nao esta instalado neste computador (falta ' + $envProdArquivo + '). Escolha Primeira instalacao.' }
 # Atualizacao sem -Ip: usa o endereco que o sistema ja usa (FRONTEND_URL), para o certificado continuar o mesmo.
 if ($atualizacao -and -not $Ip) {
     $urlFront = Ler-Env $envProdArquivo 'FRONTEND_URL'
     if ($urlFront -match '^https?://(\d{1,3}(\.\d{1,3}){3})') { $Ip = $Matches[1] }
 }
-$totalPassos = if ($atualizacao) { 6 } else { 7 }
+$totalPassos = if ($atualizacao -and -not $reinstalar) { 6 } else { 7 }
 $passo = 0
 function Proximo-Passo($texto) {
     $script:passo++
@@ -168,7 +172,8 @@ try {
 
     # ------------------------------------------------------------------ 3
     # Na atualizacao o IIS ja esta pronto (o 04 confere o URL Rewrite de qualquer forma).
-    if (-not $atualizacao) {
+    if (-not $atualizacao -or $reinstalar) {
+        if ($reinstalar) { Escrever-Ok 'reinstalando com os dados que ficaram guardados (o banco nao e apagado)' }
         Proximo-Passo 'Preparando o IIS'
         & "$PSScriptRoot\01-preparar-iis.ps1" -Sim
     }
