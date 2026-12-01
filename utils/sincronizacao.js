@@ -14,7 +14,7 @@ const {
   dividirEmLotes,
   linhasPorComando,
   agruparFila,
-  particionarPorTabela,
+  planejarAplicacao,
   montarSelectPorChave,
   montarDelete,
   montarUpsert,
@@ -199,42 +199,49 @@ function criarSincronizador({
     }
   }
 
-  // Envia um conjunto de grupos (já agrupados), na ordem. Lança em caso de falha.
+  // Aplica um plano (planejarAplicacao) num banco: primeiro as gravações, depois as exclusões.
+  async function aplicarPlano(cliente, plano, sch) {
+    for (const passo of plano.gravar) {
+      await gravarLinhas(cliente, passo.tabela, sch.colunasPorTabela[passo.tabela], sch.colunasChave[passo.tabela], passo.itens);
+    }
+    for (const passo of plano.apagar) {
+      for (const parte of dividirEmLotes(passo.itens, 500)) {
+        const comando = montarDelete({ tabela: passo.tabela, colunas: sch.colunasChave[passo.tabela], chaves: parte });
+        await cliente.query(comando.text, comando.values);
+      }
+    }
+  }
+
+  // Envia um conjunto de grupos (já agrupados). Grava antes de apagar (planejarAplicacao): assim a nuvem não recusa
+  // apagar uma criança enquanto a pulseira dela ainda não foi desvinculada lá. Lança em caso de falha.
   async function enviarGrupos(grupos, sch) {
-    const blocos = particionarPorTabela(grupos);
     // Estado atual de cada linha, lido do banco local (fora da transação da nuvem).
-    const lidos = [];
-    for (const bloco of blocos) {
-      const colunasChave = sch.colunasChave[bloco.tabela];
+    const porTabela = new Map();
+    for (const grupo of grupos) {
+      if (!porTabela.has(grupo.tabela)) porTabela.set(grupo.tabela, []);
+      porTabela.get(grupo.tabela).push(grupo);
+    }
+    const itens = [];
+    for (const [tabela, dela] of porTabela) {
+      const colunasChave = sch.colunasChave[tabela];
+      const colunas = sch.colunasPorTabela[tabela];
       const existentes = new Map();
-      for (const parte of dividirEmLotes(bloco.grupos, 500)) {
-        const consulta = montarSelectPorChave({ tabela: bloco.tabela, colunas: colunasChave, chaves: parte.map((g) => g.valores) });
+      for (const parte of dividirEmLotes(dela, 500)) {
+        const consulta = montarSelectPorChave({ tabela, colunas: colunasChave, chaves: parte.map((g) => g.valores) });
         const r = await local.query(consulta.text, consulta.values);
         for (const linha of r.rows) existentes.set(JSON.stringify(colunasChave.map((c) => String(linha[c]))), linha);
       }
-      lidos.push({ bloco, existentes, colunasChave });
-    }
-
-    await executarNaNuvem(async (cliente) => {
-      for (const { bloco, existentes, colunasChave } of lidos) {
-        const colunas = sch.colunasPorTabela[bloco.tabela];
-        const paraGravar = [];
-        const paraApagar = [];
-        for (const grupo of bloco.grupos) {
-          const linha = existentes.get(JSON.stringify(grupo.valores));
-          if (!podeEnviarDaEmpresa({ tabela: bloco.tabela, colunas, linha, empresaId })) {
-            if (empresaId && !colunaDeEmpresa(bloco.tabela, colunas)) avisarSemEmpresa(bloco.tabela);
-            continue;
-          }
-          if (linha) paraGravar.push(linha); else paraApagar.push(grupo.valores);
+      for (const grupo of dela) {
+        const linha = existentes.get(JSON.stringify(grupo.valores));
+        if (!podeEnviarDaEmpresa({ tabela, colunas, linha, empresaId })) {
+          if (empresaId && !colunaDeEmpresa(tabela, colunas)) avisarSemEmpresa(tabela);
+          continue;
         }
-        if (paraGravar.length) await gravarLinhas(cliente, bloco.tabela, colunas, colunasChave, paraGravar);
-        for (const parte of dividirEmLotes(paraApagar, 500)) {
-          const comando = montarDelete({ tabela: bloco.tabela, colunas: colunasChave, chaves: parte });
-          await cliente.query(comando.text, comando.values);
-        }
+        itens.push({ tabela, valores: grupo.valores, linha: linha || null, primeiro: grupo.primeiroId, ultimo: grupo.ultimoId });
       }
-    });
+    }
+    const plano = planejarAplicacao(itens);
+    await executarNaNuvem((cliente) => aplicarPlano(cliente, plano, sch));
   }
 
   async function marcarEnviados(ids) {
@@ -347,47 +354,87 @@ function criarSincronizador({
       porTabela.set(tabela, { colunas, colunasChave, colunaEmp, linhas, pendentes: await chavesComAlteracaoLocal(tabela, colunasChave) });
     }
 
-    const cliente = await local.connect();
-    try {
-      await cliente.query('BEGIN');
-      await cliente.query("SELECT set_config('pulyn.sync_ignorar', 'on', true)");
-      // Apaga aqui o que a nuvem não tem mais (filhos antes dos pais).
-      for (const tabela of [...sch.ordem].reverse()) {
-        const d = porTabela.get(tabela);
-        if (!d) continue;
-        const locais = await cliente.query(
-          `SELECT ${d.colunasChave.map(aspas).join(', ')} FROM ${aspas(tabela)} WHERE ${aspas(d.colunaEmp)} = $1`,
-          [empresaId]
-        );
-        const apagar = locais.rows
-          .map((l) => d.colunasChave.map((c) => l[c]))
-          .filter((valores) => {
-            const texto = JSON.stringify(valores.map(String));
-            return !d.linhas.has(texto) && !d.pendentes.has(texto);
-          });
-        for (const parte of dividirEmLotes(apagar, 500)) {
-          const comando = montarDelete({ tabela, colunas: d.colunasChave, chaves: parte });
-          await cliente.query(comando.text, comando.values);
-        }
-      }
-      // Grava o que a nuvem tem (pais antes dos filhos), sem mexer nas linhas com alteração local pendente.
+    // Grava o que a nuvem tem (pais antes dos filhos) e apaga aqui o que ela não tem mais (filhos antes dos pais), sem
+    // mexer nas linhas com alteração local pendente. Primeiro grava, depois apaga: uma pulseira que a nuvem desvinculou
+    // é desvinculada aqui antes de a criança ser apagada. Se essa ordem falhar, tenta a antiga (apagar antes).
+    const apagarPorTabela = new Map();
+    for (const tabela of sch.ordem) {
+      const d = porTabela.get(tabela);
+      if (!d) continue;
+      const locais = await local.query(
+        `SELECT ${d.colunasChave.map(aspas).join(', ')} FROM ${aspas(tabela)} WHERE ${aspas(d.colunaEmp)} = $1`,
+        [empresaId]
+      );
+      apagarPorTabela.set(tabela, locais.rows
+        .map((l) => d.colunasChave.map((c) => l[c]))
+        .filter((valores) => {
+          const texto = JSON.stringify(valores.map(String));
+          return !d.linhas.has(texto) && !d.pendentes.has(texto);
+        }));
+    }
+    const gravarTudo = async (cliente) => {
       for (const tabela of sch.ordem) {
         const d = porTabela.get(tabela);
         if (!d) continue;
         const gravar = [...d.linhas.entries()].filter(([texto]) => !d.pendentes.has(texto)).map(([, linha]) => linha);
         if (gravar.length) await gravarLinhas(cliente, tabela, d.colunas, d.colunasChave, gravar);
       }
+    };
+    const apagarTudo = async (cliente) => {
+      for (const tabela of [...sch.ordem].reverse()) {
+        const d = porTabela.get(tabela);
+        for (const parte of dividirEmLotes(apagarPorTabela.get(tabela) || [], 500)) {
+          const comando = montarDelete({ tabela, colunas: d.colunasChave, chaves: parte });
+          await cliente.query(comando.text, comando.values);
+        }
+      }
+    };
+    await aplicarNoLocal('recarga', async (cliente) => {
+      await gravarTudo(cliente);
+      await apagarTudo(cliente);
+    }, async (cliente) => {
+      await apagarTudo(cliente);
+      await gravarTudo(cliente);
+    }, async (cliente) => {
       await cliente.query(
         `INSERT INTO "sincronizacaoEstado" ("chave", "valor", "atualizadoEm") VALUES ($1, $2, now()), ($3, $4, now())
          ON CONFLICT ("chave") DO UPDATE SET "valor" = EXCLUDED."valor", "atualizadoEm" = now()`,
         [CURSOR_PUXADA, marca ? String(marca.filaId) : '0', CURSOR_PUXADA_EM, marca ? String(marca.criadoEm) : null]
       );
-      await cliente.query('COMMIT');
-    } catch (erro) {
-      try { await cliente.query('ROLLBACK'); } catch { /* conexão já caiu */ }
-      throw erro;
-    } finally {
-      cliente.release();
+    });
+  }
+
+  // Aplica no banco local, numa transação (o que vem da nuvem não volta para a fila de envio), a ordem nova (grava antes
+  // de apagar) e, se ela falhar por um dado (ex.: um login recriado com o mesmo e-mail), a ordem antiga (apaga antes),
+  // numa transação nova. `fim` grava o cursor na mesma transação. Se as duas falharem, o erro sobe com as duas causas.
+  async function aplicarNoLocal(nome, ordemNova, ordemAntiga, fim) {
+    const tentar = async (ordem) => {
+      const cliente = await local.connect();
+      try {
+        await cliente.query('BEGIN');
+        await cliente.query("SELECT set_config('pulyn.sync_ignorar', 'on', true)");
+        await ordem(cliente);
+        await fim(cliente);
+        await cliente.query('COMMIT');
+      } catch (erro) {
+        try { await cliente.query('ROLLBACK'); } catch { /* conexão já caiu */ }
+        throw erro;
+      } finally {
+        cliente.release();
+      }
+    };
+    try {
+      await tentar(ordemNova);
+    } catch (erroNovo) {
+      if (ehErroDeConexao(erroNovo)) throw erroNovo;
+      log.warn(`[sincronização] ${nome}: gravar antes de apagar falhou (${descreverErro(erroNovo)}); tentando apagar antes.`);
+      try {
+        await tentar(ordemAntiga);
+      } catch (erroAntigo) {
+        if (ehErroDeConexao(erroAntigo)) throw erroAntigo;
+        erroAntigo.message = `${descreverErro(erroAntigo)} (gravando antes: ${descreverErro(erroNovo)})`;
+        throw erroAntigo;
+      }
     }
   }
 
@@ -423,46 +470,52 @@ function criarSincronizador({
       const ultimoFilaId = r.rows[r.rows.length - 1].filaId;
       const ultimaEm = r.rows[r.rows.length - 1].criadoEm;
 
-      // Chaves mudadas por tabela (só o que o esquema local conhece).
+      // Chaves mudadas por tabela (só o que o esquema local conhece), com a primeira e a última alteração de cada uma
       const mudadas = new Map();
       for (const linha of r.rows) {
         const colunasChave = sch.colunasChave[linha.tabela];
         if (!colunasChave || TABELAS_DO_MECANISMO.has(linha.tabela)) continue;
         if (!mudadas.has(linha.tabela)) mudadas.set(linha.tabela, new Map());
         const valores = colunasChave.map((c) => linha.chave[c]);
-        mudadas.get(linha.tabela).set(JSON.stringify(valores.map(String)), valores);
+        const texto = JSON.stringify(valores.map(String));
+        const filaId = Number(linha.filaId);
+        const ja = mudadas.get(linha.tabela).get(texto);
+        if (ja) ja.ultimo = Math.max(ja.ultimo, filaId);
+        else mudadas.get(linha.tabela).set(texto, { valores, primeiro: filaId, ultimo: filaId });
       }
 
       // Estado atual de cada chave na nuvem: o que ainda pertence à empresa é gravado; o resto é apagado aqui.
       const planos = [];
+      const itens = [];
       for (const tabela of sch.ordem) {
         const chaves = mudadas.get(tabela);
         if (!chaves) continue;
         const colunasChave = sch.colunasChave[tabela];
         const colunas = sch.colunasPorTabela[tabela];
         const comAlteracaoLocal = await chavesComAlteracaoLocal(tabela, colunasChave);
-        const emNuvem = [...chaves.entries()].filter(([texto]) => !comAlteracaoLocal.has(texto)).map(([, valores]) => valores);
+        const emNuvem = [...chaves.entries()].filter(([texto]) => !comAlteracaoLocal.has(texto)).map(([, info]) => info);
         const atuais = new Map();
-        for (const parte of dividirEmLotes(emNuvem, 500)) {
+        for (const parte of dividirEmLotes(emNuvem.map((info) => info.valores), 500)) {
           const consulta = montarSelectPorChave({ tabela, colunas: colunasChave, chaves: parte });
           const atual = await nuvem.query(consulta.text, consulta.values);
           for (const linha of atual.rows) atuais.set(JSON.stringify(colunasChave.map((c) => String(linha[c]))), linha);
         }
         const gravar = [];
         const apagar = [];
-        for (const valores of emNuvem) {
-          const linha = atuais.get(JSON.stringify(valores.map(String)));
-          if (linha && podeEnviarDaEmpresa({ tabela, colunas, linha, empresaId })) gravar.push(linha); else apagar.push(valores);
+        for (const info of emNuvem) {
+          const linha = atuais.get(JSON.stringify(info.valores.map(String)));
+          const valeAqui = linha && podeEnviarDaEmpresa({ tabela, colunas, linha, empresaId });
+          if (valeAqui) gravar.push(linha); else apagar.push(info.valores);
+          itens.push({ tabela, valores: info.valores, linha: valeAqui ? linha : null, primeiro: info.primeiro, ultimo: info.ultimo });
         }
         planos.push({ tabela, colunas, colunasChave, gravar, apagar });
       }
 
-      const cliente = await local.connect();
-      try {
-        await cliente.query('BEGIN');
-        // Aplicar o que veio da nuvem não pode voltar para a fila de envio.
-        await cliente.query("SELECT set_config('pulyn.sync_ignorar', 'on', true)");
-        // Apaga os filhos antes dos pais; grava os pais antes dos filhos.
+      // Grava antes de apagar, na ordem em que as alterações aconteceram na nuvem (planejarAplicacao). Antes apagava
+      // primeiro: com uma pulseira desvinculada e a criança apagada na nuvem, a criança era apagada aqui enquanto a
+      // pulseira ainda apontava para ela, o lote falhava e a puxada ficava presa nesse ponto a cada ciclo.
+      await aplicarNoLocal('puxada', (cliente) => aplicarPlano(cliente, planejarAplicacao(itens), sch), async (cliente) => {
+        // Ordem antiga, de reserva: apaga os filhos antes dos pais; grava os pais antes dos filhos.
         for (const plano of [...planos].reverse()) {
           for (const parte of dividirEmLotes(plano.apagar, 500)) {
             const comando = montarDelete({ tabela: plano.tabela, colunas: plano.colunasChave, chaves: parte });
@@ -472,18 +525,13 @@ function criarSincronizador({
         for (const plano of planos) {
           if (plano.gravar.length) await gravarLinhas(cliente, plano.tabela, plano.colunas, plano.colunasChave, plano.gravar);
         }
+      }, async (cliente) => {
         await cliente.query(
           `INSERT INTO "sincronizacaoEstado" ("chave", "valor", "atualizadoEm") VALUES ($1, $2, now()), ($3, $4, now())
            ON CONFLICT ("chave") DO UPDATE SET "valor" = EXCLUDED."valor", "atualizadoEm" = now()`,
           [CURSOR_PUXADA, String(ultimoFilaId), CURSOR_PUXADA_EM, String(ultimaEm)]
         );
-        await cliente.query('COMMIT');
-      } catch (erro) {
-        try { await cliente.query('ROLLBACK'); } catch { /* conexão já caiu */ }
-        throw erro;
-      } finally {
-        cliente.release();
-      }
+      });
       total += r.rows.length;
       if (r.rows.length < lote) break;
     }
