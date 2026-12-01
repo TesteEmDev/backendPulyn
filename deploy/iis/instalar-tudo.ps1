@@ -180,7 +180,7 @@ try {
 
     # ------------------------------------------------------------------ 4
     if ($atualizacao) {
-        Proximo-Passo 'Backup do banco antes de atualizar (os dados nao sao alterados)'
+        Proximo-Passo $(if ($reinstalar) { 'Backup do banco antes de reinstalar (os dados nao sao alterados)' } else { 'Backup do banco antes de atualizar (os dados nao sao alterados)' })
         & "$PSScriptRoot\backup-banco.ps1"
         # Guarda a versao que esta no ar, como o atualizar.ps1, para poder voltar a ela (voltar-versao.ps1).
         if (Versao-Completa $Raiz) {
@@ -223,11 +223,12 @@ try {
     }
 
     # ------------------------------------------------------------------ 5
-    Proximo-Passo $(if ($atualizacao) { 'Certificado HTTPS (o atual continua valendo)' } else { 'Certificado HTTPS' })
+    # Na reinstalacao o certificado e NOVO (a desinstalacao apagou o antigo): os tablets precisam do PulynCA novo
+    Proximo-Passo $(if ($reinstalar) { 'Certificado HTTPS (novo: instale o PulynCA de novo nos tablets e celulares)' } elseif ($atualizacao) { 'Certificado HTTPS (o atual continua valendo)' } else { 'Certificado HTTPS' })
     & "$PSScriptRoot\03-certificado.ps1" -Ip $Ip
 
     # ------------------------------------------------------------------ 6
-    Proximo-Passo $(if ($atualizacao) { 'Publicando a versao nova' } else { 'Publicando o sistema' })
+    Proximo-Passo $(if ($atualizacao -and -not $reinstalar) { 'Publicando a versao nova' } else { 'Publicando o sistema' })
     # Frontend ja compilado no pacote.
     if (-not $SiteBuild -or -not (Test-Path (Join-Path $SiteBuild 'index.html'))) { throw 'O frontend compilado nao veio no pacote.' }
     $destinoBuild = Join-Path $Raiz 'site-build'
