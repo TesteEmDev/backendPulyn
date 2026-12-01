@@ -65,7 +65,7 @@ function criarBanco({ fila = [] } = {}) {
     if (/COALESCE\(MAX\("filaId"\)/.test(sql)) return { rows: [{ maximo: 0 }] };
     if (/sincronizacaoPerdeuAlteracoesDesde/.test(sql)) return { rows: [{ perdeu: false }] };
     if (/FROM "sincronizacaoFila"\s+WHERE "enviadoEm" IS NULL AND "proximaTentativaEm"/.test(sql)) {
-      return { rows: filaLocal.filter((e) => !e.enviadoEm && !e.erro) };
+      return { rows: filaLocal.filter((e) => !e.enviadoEm && !e.erro).slice(0, values[0]) };   // LIMIT do lote
     }
     if (/^SELECT "chave" FROM "sincronizacaoFila" WHERE "enviadoEm" IS NULL AND "tabela"/.test(sql)) {
       return { rows: filaLocal.filter((e) => !e.enviadoEm && e.tabela === values[0]) };
@@ -81,6 +81,12 @@ function criarBanco({ fila = [] } = {}) {
     if (/^DELETE FROM "sincronizacaoFila"/.test(sql) || /CREATE/i.test(sql)) return { rows: [] };
     if (/^SELECT "filaId", "tabela", "chave", "criadoEm" FROM "sincronizacaoFila"/.test(sql)) {
       return { rows: filaNuvem.filter((e) => e.filaId > Number(values[0]) && e.empresaId === values[1]).slice(0, values[3]) };
+    }
+    if (/^SELECT DISTINCT "chave" FROM "sincronizacaoFila"/.test(sql)) {
+      const [tabela, depoisDe, chaves] = values;
+      const textos = new Set(chaves);
+      const fonte = /"enviadoEm" IS NULL/.test(sql) ? filaLocal.filter((e) => !e.enviadoEm) : filaNuvem.filter((e) => e.empresaId === values[3]);
+      return { rows: fonte.filter((e) => e.tabela === tabela && Number(e.filaId) > Number(depoisDe) && textos.has(JSON.stringify(e.chave))).map((e) => ({ chave: e.chave })) };
     }
     if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql) || /set_config/.test(sql)) return { rows: [] };
 
@@ -209,4 +215,46 @@ test('puxada: pai criado e filho ligado a ele na nuvem chegam na ordem certa', a
   assert.equal(await sinc.puxarDaNuvem(), 3);
   assert.equal(local.linha('pulseira', 'Q').criancaId, 'Y');
   assert.deepEqual(local.comandos, ['gravar crianca Y', 'gravar pulseira Q']);
+});
+
+// O caso real (teste de carga em 01/12): a sincronização alcançou a fila depois de a criança e a pulseira já terem
+// sido apagadas aqui. A primeira alteração da criança (pontos) caiu num lote; a exclusão da pulseira, noutro mais
+// adiante. Apagar a criança já no primeiro lote fazia a nuvem recusar (a pulseira ainda apontava para ela).
+test('envio entre lotes: a criança só é apagada na nuvem depois da pulseira, mesmo em lotes diferentes', async () => {
+  const fila = [
+    { filaId: 20, tabela: 'crianca', chave: { criancaId: 'X' }, tentativas: 0 },   // pontos zerados
+    { filaId: 21, tabela: 'pulseira', chave: { codigo: 'P' }, tentativas: 0 },     // pulseira apagada
+    { filaId: 22, tabela: 'crianca', chave: { criancaId: 'X' }, tentativas: 0 },   // criança apagada
+  ];
+  const local = criarBanco({ fila });
+  const nuvem = criarBanco();
+  nuvem.gravar('crianca', { criancaId: 'X', nome: 'Ana', empresaId: EMPRESA });
+  nuvem.gravar('pulseira', { codigo: 'P', criancaId: 'X', empresaId: EMPRESA });
+  const sinc = criarSincronizador({ local, nuvem, empresaId: EMPRESA, lote: 1, log: logMudo });
+  const resultado = await sinc.executarAgora();
+  assert.equal(resultado.ok, true, resultado.erro);
+  assert.ok(fila.every((e) => e.enviadoEm && !e.erro), `nenhuma recusa: ${JSON.stringify(fila.map((e) => e.erro || 'ok'))}`);
+  assert.equal(nuvem.linha('pulseira', 'P'), undefined);
+  assert.equal(nuvem.linha('crianca', 'X'), undefined);
+  assert.deepEqual(nuvem.comandos, ['apagar pulseira P', 'apagar crianca X']);
+});
+
+test('puxada entre lotes: a criança só é apagada aqui depois de a pulseira sair dela (não trava a cada ciclo)', async () => {
+  const local = criarBanco();
+  const nuvem = criarBanco();
+  local.gravar('crianca', { criancaId: 'X', nome: 'Ana', empresaId: EMPRESA });
+  local.gravar('pulseira', { codigo: 'P', criancaId: 'X', empresaId: EMPRESA });
+  // Na nuvem já: P desvinculada e X apagada. A fila de lá: X editada (1), P desvinculada (2), X apagada (3)
+  nuvem.gravar('pulseira', { codigo: 'P', criancaId: null, empresaId: EMPRESA });
+  nuvem.filaNuvem.push(
+    { filaId: 1, tabela: 'crianca', chave: { criancaId: 'X' }, criadoEm: '2026-12-01', empresaId: EMPRESA },
+    { filaId: 2, tabela: 'pulseira', chave: { codigo: 'P' }, criadoEm: '2026-12-01', empresaId: EMPRESA },
+    { filaId: 3, tabela: 'crianca', chave: { criancaId: 'X' }, criadoEm: '2026-12-01', empresaId: EMPRESA },
+  );
+  const sinc = criarSincronizador({ local, nuvem, empresaId: EMPRESA, lote: 1, log: logMudo });
+  assert.equal(await sinc.puxarDaNuvem(), 3);
+  assert.equal(local.estado.get('puxarCursor'), '3', 'a puxada chegou ao fim');
+  assert.equal(local.linha('pulseira', 'P').criancaId, null);
+  assert.equal(local.linha('crianca', 'X'), undefined);
+  assert.deepEqual(local.comandos, ['gravar pulseira P', 'apagar crianca X']);
 });

@@ -199,6 +199,24 @@ function criarSincronizador({
     }
   }
 
+  // Chaves (texto, como chaveEmTexto) desta tabela que têm alteração MAIS ADIANTE na fila, depois de `depoisDe`.
+  // O sincronizador manda o estado ATUAL da linha: quando chega numa alteração antiga de uma linha que já foi apagada,
+  // apagar agora pode passar na frente da exclusão dos filhos dela, que está mais adiante na fila (a pulseira que
+  // ainda aponta para a criança). Então a exclusão espera a última alteração da linha.
+  //   banco: o local (fila de envio, só o que não foi enviado) ou a nuvem (fila da empresa).
+  async function chavesComAlteracaoAdiante(banco, { tabela, colunasChave, chaves, depoisDe, daNuvem }) {
+    if (!chaves.length) return new Set();
+    const params = [tabela, String(depoisDe), chaves.map((chave) => JSON.stringify(chave))];
+    let filtro = ' AND "enviadoEm" IS NULL';
+    if (daNuvem) { params.push(empresaId); filtro = ' AND "empresaId" = $4'; }
+    const r = await banco.query(
+      `SELECT DISTINCT "chave" FROM "sincronizacaoFila"
+       WHERE "tabela" = $1 AND "filaId" > $2 AND "chave" = ANY($3::jsonb[])${filtro}`,
+      params
+    );
+    return new Set(r.rows.map((linha) => JSON.stringify(colunasChave.map((c) => String(linha.chave[c])))));
+  }
+
   // Aplica um plano (planejarAplicacao) num banco: primeiro as gravações, depois as exclusões.
   async function aplicarPlano(cliente, plano, sch) {
     for (const passo of plano.gravar) {
@@ -222,6 +240,7 @@ function criarSincronizador({
       porTabela.get(grupo.tabela).push(grupo);
     }
     const itens = [];
+    const fimDoLote = Math.max(...grupos.map((g) => Number(g.ultimoId) || 0));
     for (const [tabela, dela] of porTabela) {
       const colunasChave = sch.colunasChave[tabela];
       const colunas = sch.colunasPorTabela[tabela];
@@ -231,7 +250,15 @@ function criarSincronizador({
         const r = await local.query(consulta.text, consulta.values);
         for (const linha of r.rows) existentes.set(JSON.stringify(colunasChave.map((c) => String(linha[c]))), linha);
       }
+      // Já apagadas aqui, mas com alteração mais adiante na fila: a exclusão vai com a última alteração delas
+      const apagadas = dela.filter((g) => !existentes.has(JSON.stringify(g.valores)));
+      const adiante = new Set();
+      for (const parte of dividirEmLotes(apagadas, 500)) {
+        const achadas = await chavesComAlteracaoAdiante(local, { tabela, colunasChave, chaves: parte.map((g) => g.chave), depoisDe: fimDoLote });
+        achadas.forEach((texto) => adiante.add(texto));
+      }
       for (const grupo of dela) {
+        if (adiante.has(JSON.stringify(grupo.valores))) continue;
         const linha = existentes.get(JSON.stringify(grupo.valores));
         if (!podeEnviarDaEmpresa({ tabela, colunas, linha, empresaId })) {
           if (empresaId && !colunaDeEmpresa(tabela, colunas)) avisarSemEmpresa(tabela);
@@ -481,7 +508,7 @@ function criarSincronizador({
         const filaId = Number(linha.filaId);
         const ja = mudadas.get(linha.tabela).get(texto);
         if (ja) ja.ultimo = Math.max(ja.ultimo, filaId);
-        else mudadas.get(linha.tabela).set(texto, { valores, primeiro: filaId, ultimo: filaId });
+        else mudadas.get(linha.tabela).set(texto, { valores, chave: linha.chave, primeiro: filaId, ultimo: filaId });
       }
 
       // Estado atual de cada chave na nuvem: o que ainda pertence à empresa é gravado; o resto é apagado aqui.
@@ -500,11 +527,22 @@ function criarSincronizador({
           const atual = await nuvem.query(consulta.text, consulta.values);
           for (const linha of atual.rows) atuais.set(JSON.stringify(colunasChave.map((c) => String(linha[c]))), linha);
         }
+        // Sumiram da nuvem (ou da empresa), mas com alteração mais adiante na fila da nuvem: a exclusão vai com a última
+        // alteração delas (senão a criança é apagada aqui antes de a pulseira sair dela e o lote falha a cada ciclo)
+        const sumiram = emNuvem.filter((info) => !atuais.has(JSON.stringify(info.valores.map(String))));
+        const adiante = new Set();
+        for (const parte of dividirEmLotes(sumiram, 500)) {
+          const achadas = await chavesComAlteracaoAdiante(nuvem, {
+            tabela, colunasChave, chaves: parte.map((info) => info.chave), depoisDe: ultimoFilaId, daNuvem: true,
+          });
+          achadas.forEach((texto) => adiante.add(texto));
+        }
         const gravar = [];
         const apagar = [];
         for (const info of emNuvem) {
           const linha = atuais.get(JSON.stringify(info.valores.map(String)));
           const valeAqui = linha && podeEnviarDaEmpresa({ tabela, colunas, linha, empresaId });
+          if (!valeAqui && adiante.has(JSON.stringify(info.valores.map(String)))) continue;
           if (valeAqui) gravar.push(linha); else apagar.push(info.valores);
           itens.push({ tabela, valores: info.valores, linha: valeAqui ? linha : null, primeiro: info.primeiro, ultimo: info.ultimo });
         }
