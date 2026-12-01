@@ -64,6 +64,8 @@ if ($texto -match '(?m)^\s*FRONTEND_URL\s*=') {
 }
 Gravar-TextoUtf8 $envProd $texto
 Escrever-Ok ('FRONTEND_URL = ' + $novaUrl)
+# A porta do tempo real usa uma copia do certificado: troca pela nova
+Preparar-TempoRealDireto $srv $envProd
 Restart-Service $NomeServico -Force
 Escrever-Ok ('servico ' + $NomeServico + ': ' + (Get-Service $NomeServico).Status)
 

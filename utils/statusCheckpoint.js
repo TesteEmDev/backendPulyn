@@ -11,4 +11,18 @@ function statusEfetivo(status, ultimoVisto, agora = Date.now()) {
   return Number.isFinite(visto) && agora - visto <= ONLINE_ATE_MS ? 'online' : 'offline';
 }
 
-module.exports = { ONLINE_ATE_MS, statusEfetivo };
+// Grava 'offline' no banco para quem está 'online' mas não dá sinal dentro da mesma janela. As telas já calculam o status
+// na hora (statusEfetivo), mas o requisito para iniciar jogo, o alvo do Caça ao Tesouro e a Zona leem o status do banco:
+// sem isto, uma placa desligada há dias continuava contando como ligada. Quando ela volta, o heartbeat a marca online.
+// Devolve quantos checkpoints mudaram.
+async function marcarSemSinalComoOffline(query, agora = Date.now()) {
+  const resultado = await query(
+    `UPDATE pontoVerificacao SET status = 'offline'
+     WHERE LOWER(COALESCE(status, '')) = 'online'
+       AND (ultimoVisto IS NULL OR ultimoVisto < @limite)`,
+    { limite: new Date(agora - ONLINE_ATE_MS) }
+  );
+  return Number(resultado?.rowsAffected?.[0] || 0);
+}
+
+module.exports = { ONLINE_ATE_MS, statusEfetivo, marcarSemSinalComoOffline };

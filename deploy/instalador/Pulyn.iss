@@ -109,6 +109,7 @@ var
   PaginaEmpresa: TInputQueryWizardPage;
   PaginaRemover: TInputOptionWizardPage;
   JaInstalado: Boolean;
+  BancoGuardado: Boolean;   // desinstalado sem apagar o banco: ficou só o .env (a Primeira instalação volta com os dados)
   TemRestos: Boolean;
   PgInstalado: Boolean;
   VersaoInstalada: string;
@@ -438,7 +439,10 @@ procedure InitializeWizard;
 var
   Situacao: string;
 begin
-  JaInstalado := FileExists('C:\Pulyn\backend\.env');
+  // Instalado = .env E o sistema (a desinstalação que mantém o banco deixa só o .env, com a senha dele)
+  JaInstalado := FileExists('C:\Pulyn\backend\.env') and (FileExists('C:\Pulyn\backend\index.js')
+    or RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\PulynBackend'));
+  BancoGuardado := FileExists('C:\Pulyn\backend\.env') and not JaInstalado;
   TemRestos := JaInstalado or DirExists('C:\Pulyn\backend') or DirExists('C:\Pulyn\site')
     or RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\PulynBackend');
   PgInstalado := FileExists(ExpandConstant('{commonpf64}\PostgreSQL\18\bin\psql.exe'));
@@ -453,7 +457,7 @@ begin
   EmpresaAtual := '';
   NuvemAtual := '';
   SyncLigado := False;
-  if JaInstalado then
+  if JaInstalado or BancoGuardado then
   begin
     EmpresaAtual := LerChaveEnv('SYNC_EMPRESA_ID');
     NuvemAtual := LerChaveEnv('SYNC_NUVEM_URL');
@@ -466,6 +470,8 @@ begin
     if VersaoInstalada <> '' then Situacao := Situacao + ' (' + VersaoInstalada + ')';
     Situacao := Situacao + '. Esta é a versão {#Versao}.';
   end
+  else if BancoGuardado then
+    Situacao := 'Situação deste computador: o Pulyn foi desinstalado, mas os dados ficaram guardados. A primeira instalação volta com os mesmos dados.'
   else if TemRestos then
     Situacao := 'Situação deste computador: há restos de uma instalação do Pulyn que não terminou.'
   else
@@ -475,7 +481,7 @@ begin
   PaginaModo := CreateInputOptionPage(wpWelcome, 'O que você quer fazer?', Situacao,
     'Escolha uma opção e clique em Avançar.', True, False);
   PaginaModo.Add('Primeira instalação' + #13#10 + 'Instala o Pulyn completo: banco de dados novo, servidor, telas e certificado HTTPS.');
-  PaginaModo.Add('Atualizar pela internet (GitHub)' + #13#10 + 'Como o comando atualizar: baixa do GitHub só o que mudou, faz backup do banco e publica. Dados, senhas e certificado continuam os mesmos.');
+  PaginaModo.Add('Atualizar pela internet' + #13#10 + 'Baixa a versão mais nova do Pulyn (só o que mudou), faz backup do banco e publica. Dados, senhas e certificado continuam os mesmos.');
   PaginaModo.Add('Atualizar com este instalador (sem internet)' + #13#10 + 'Publica a versão {#Versao} que veio dentro deste arquivo, com backup do banco antes.');
   if TemAnterior then
     PaginaModo.Add('Voltar à versão anterior' + #13#10 + 'Volta para a versão que estava no ar antes da última atualização (' + VersaoAnterior + '). Não precisa de internet. Os dados continuam como estão.')
@@ -557,10 +563,12 @@ end;
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
-  if (PageID = PaginaIp.ID) or (PageID = PaginaPg.ID) then
+  if PageID = PaginaIp.ID then
     Result := Modo <> MODO_INSTALAR
+  else if PageID = PaginaPg.ID then
+    Result := (Modo <> MODO_INSTALAR) or BancoGuardado
   else if PageID = PaginaEmpresa.ID then
-    Result := (Modo <> MODO_INSTALAR) and not EhAtualizacao
+    Result := ((Modo <> MODO_INSTALAR) and not EhAtualizacao) or ((Modo = MODO_INSTALAR) and BancoGuardado)
   else if PageID = PaginaRemover.ID then
     Result := Modo <> MODO_DESINSTALAR;
 end;
@@ -670,7 +678,7 @@ begin
         'Os backups continuam em C:\Pulyn\backups.'
     else if Modo = MODO_ATUALIZAR_GITHUB then
       WizardForm.FinishedLabel.Caption :=
-        'O Pulyn está com a versão mais nova do GitHub.' + #13#10#13#10 +
+        'O Pulyn está com a versão mais nova.' + #13#10#13#10 +
         'Da próxima vez, basta usar o atalho "Atualizar Pulyn" da área de trabalho.' + #13#10 +
         'Os tablets e as placas continuam funcionando sem mudar nada.'
     else if Modo = MODO_VOLTAR then
@@ -704,11 +712,11 @@ begin
   end
   else if Modo = MODO_ATUALIZAR_GITHUB then
   begin
-    Result := 'ATUALIZAR o Pulyn pela internet (GitHub, branch main)';
+    Result := 'ATUALIZAR o Pulyn pela internet';
     if VersaoInstalada <> '' then Result := Result + NewLine + NewLine + 'Instalada: ' + VersaoInstalada;
     Result := Result + NewLine + NewLine +
       'O que acontece:' + NewLine +
-      '- baixa do GitHub só o que mudou (na primeira vez, o código todo);' + NewLine +
+      '- baixa só o que mudou (na primeira vez, o sistema todo);' + NewLine +
       '- se não houver nada novo, para e avisa;' + NewLine +
       '- backup do banco, compilação das telas e publicação.' + NewLine + NewLine +
       'Precisa de internet. Dados, senhas e certificado continuam os mesmos.' + TextoEmpresa(NewLine);
@@ -741,8 +749,11 @@ begin
       'Endereço do sistema: https://' + PaginaIp.Values[0] + NewLine;
     if CaixaFixarIp.Checked then
       Result := Result + 'IP: passa de automático para fixo (mesmo IP, máscara, gateway e DNS)' + NewLine;
-    Result := Result + 'Empresa: ' + PaginaEmpresa.Values[0] + ' (dados copiados da nuvem)' + NewLine + NewLine +
-      'O andamento de cada etapa aparece aqui no instalador. Pode levar de 5 a 20 minutos.';
+    if BancoGuardado then
+      Result := Result + 'Dados: volta com os dados que ficaram guardados (o banco não é apagado nem copiado de novo)' + NewLine + NewLine
+    else
+      Result := Result + 'Empresa: ' + PaginaEmpresa.Values[0] + ' (dados copiados da nuvem)' + NewLine + NewLine;
+    Result := Result + 'O andamento de cada etapa aparece aqui no instalador. Pode levar de 5 a 20 minutos.';
   end;
 end;
 
@@ -787,7 +798,7 @@ procedure AtualizarPeloGithub;
 var
   Parametros: string;
 begin
-  WizardForm.StatusLabel.Caption := 'Atualizando o Pulyn pelo GitHub...';
+  WizardForm.StatusLabel.Caption := 'Atualizando o Pulyn...';
   ExtractTemporaryFile('config.ps1');
   ExtractTemporaryFile('backup-banco.ps1');
   ExtractTemporaryFile('atualizar-github.ps1');

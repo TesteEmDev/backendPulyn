@@ -48,15 +48,19 @@ Start-Transcript -Path $log -Append | Out-Null
 
 $envProdArquivo = Join-Path $Backend '.env'
 $atualizacao = Test-Path $envProdArquivo
+# Desinstalado sem apagar o banco: ficou so o .env (com a senha do banco). A instalacao segue o caminho da atualizacao
+# (reaproveita o banco e o .env), mas prepara o IIS de novo, porque o site, o servico e o certificado foram removidos.
+$sistemaNoAr = (Test-Path (Join-Path $Backend 'index.js')) -or [bool](Get-Service $NomeServico -ErrorAction SilentlyContinue)
+$reinstalar = $atualizacao -and -not $sistemaNoAr
 $modoErrado = $null
-if ($Modo -eq 'Instalar' -and $atualizacao) { $modoErrado = 'O Pulyn ja esta instalado neste computador. Para publicar uma versao nova, escolha Atualizar.' }
+if ($Modo -eq 'Instalar' -and $atualizacao -and $sistemaNoAr) { $modoErrado = 'O Pulyn ja esta instalado neste computador. Para publicar uma versao nova, escolha Atualizar.' }
 if ($Modo -eq 'Atualizar' -and -not $atualizacao) { $modoErrado = 'O Pulyn nao esta instalado neste computador (falta ' + $envProdArquivo + '). Escolha Primeira instalacao.' }
 # Atualizacao sem -Ip: usa o endereco que o sistema ja usa (FRONTEND_URL), para o certificado continuar o mesmo.
 if ($atualizacao -and -not $Ip) {
     $urlFront = Ler-Env $envProdArquivo 'FRONTEND_URL'
     if ($urlFront -match '^https?://(\d{1,3}(\.\d{1,3}){3})') { $Ip = $Matches[1] }
 }
-$totalPassos = if ($atualizacao) { 6 } else { 7 }
+$totalPassos = if ($atualizacao -and -not $reinstalar) { 6 } else { 7 }
 $passo = 0
 function Proximo-Passo($texto) {
     $script:passo++
@@ -168,14 +172,15 @@ try {
 
     # ------------------------------------------------------------------ 3
     # Na atualizacao o IIS ja esta pronto (o 04 confere o URL Rewrite de qualquer forma).
-    if (-not $atualizacao) {
+    if (-not $atualizacao -or $reinstalar) {
+        if ($reinstalar) { Escrever-Ok 'reinstalando com os dados que ficaram guardados (o banco nao e apagado)' }
         Proximo-Passo 'Preparando o IIS'
         & "$PSScriptRoot\01-preparar-iis.ps1" -Sim
     }
 
     # ------------------------------------------------------------------ 4
     if ($atualizacao) {
-        Proximo-Passo 'Backup do banco antes de atualizar (os dados nao sao alterados)'
+        Proximo-Passo $(if ($reinstalar) { 'Backup do banco antes de reinstalar (os dados nao sao alterados)' } else { 'Backup do banco antes de atualizar (os dados nao sao alterados)' })
         & "$PSScriptRoot\backup-banco.ps1"
         # Guarda a versao que esta no ar, como o atualizar.ps1, para poder voltar a ela (voltar-versao.ps1).
         if (Versao-Completa $Raiz) {
@@ -218,11 +223,12 @@ try {
     }
 
     # ------------------------------------------------------------------ 5
-    Proximo-Passo $(if ($atualizacao) { 'Certificado HTTPS (o atual continua valendo)' } else { 'Certificado HTTPS' })
+    # Na reinstalacao o certificado e NOVO (a desinstalacao apagou o antigo): os tablets precisam do PulynCA novo
+    Proximo-Passo $(if ($reinstalar) { 'Certificado HTTPS (novo: instale o PulynCA de novo nos tablets e celulares)' } elseif ($atualizacao) { 'Certificado HTTPS (o atual continua valendo)' } else { 'Certificado HTTPS' })
     & "$PSScriptRoot\03-certificado.ps1" -Ip $Ip
 
     # ------------------------------------------------------------------ 6
-    Proximo-Passo $(if ($atualizacao) { 'Publicando a versao nova' } else { 'Publicando o sistema' })
+    Proximo-Passo $(if ($atualizacao -and -not $reinstalar) { 'Publicando a versao nova' } else { 'Publicando o sistema' })
     # Frontend ja compilado no pacote.
     if (-not $SiteBuild -or -not (Test-Path (Join-Path $SiteBuild 'index.html'))) { throw 'O frontend compilado nao veio no pacote.' }
     $destinoBuild = Join-Path $Raiz 'site-build'

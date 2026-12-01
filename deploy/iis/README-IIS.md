@@ -35,10 +35,12 @@ Atualize o repositório (git pull / branch desejada) e rode `atualizar.ps1` como
 - **Backups ficam na mesma máquina**: copie `C:\Pulyn\backups` para outro disco de tempos em tempos. Restaurar: `pg_restore -d AdvPulyn --clean --if-exists arquivo.dump`.
 - **Segredos**: `C:\Pulyn\backend\.env` guarda a senha do banco e o `JWT_SECRET`; o acesso é restrito a administradores. Troque a senha do Supabase (ela apareceu em conversa).
 - Desenvolvimento continua em `3001`; produção usa `3100`.
+- **Tempo real direto (porta `8443`)**: no Windows 10/11 o IIS atende só 10 pedidos ao mesmo tempo, e cada tela aberta mantém uma conexão em tempo real ocupando um lugar. Por isso as telas conectam o tempo real direto no backend, pela porta `8443`, e o IIS fica livre para a página, a API e os checkpoints. O `04-publicar.ps1` exporta uma cópia do certificado do site para `C:\Pulyn\certs\tempo-real.pfx` (só o sistema e os administradores leem), grava `TEMPO_REAL_PORTA`, `TEMPO_REAL_PFX` e `TEMPO_REAL_PFX_SENHA` no `.env` e libera a porta no firewall só para a rede local. A porta só aceita a conexão das telas (mesmo token de sempre, vinda de uma página do mesmo endereço). Se ela falhar num aparelho (porta bloqueada, CA não instalada), a tela volta sozinha para o caminho pelo IIS. Para desligar: `TEMPO_REAL_PORTA=0` no `.env` e `Restart-Service PulynBackend`. `status.ps1` mostra se está ligada.
 
 ## Problemas
 
 - **Site abre, mas login falha / API dá erro**: `status.ps1`; veja `C:\Pulyn\logs\PulynBackend.out.log` e `.err.log`.
 - **`/api` devolve HTML ou 404 do IIS**: URL Rewrite/ARR não instalados ou proxy desligado (rode o passo 1 de novo).
 - **WebSocket não conecta** (o `04` avisa): confirme que o recurso "IIS-WebSockets" está habilitado e o proxy do ARR ativo. O teste manual é `node testar-websocket.js wss://127.0.0.1/` com `NODE_PATH=C:\Pulyn\backend\node_modules`. Resposta 200 de HTML significa que o IIS não repassou o `Upgrade`.
+- **Telas param de atualizar sozinhas / o site trava com várias abas abertas**: rode `status.ps1` e confira a linha "Tempo real direto". Desligado: veja no `PulynBackend.err.log` a linha `[TEMPO REAL]` (porta ocupada ou certificado ilegível) e rode `04-publicar.ps1` de novo. Num aparelho só: instale a CA nele (sem ela, a porta direta é recusada e a tela usa o IIS).
 - **Navegador avisa que o certificado não é confiável**: a CA não foi instalada naquele aparelho (ou o acesso foi por um nome/IP que não consta no certificado).

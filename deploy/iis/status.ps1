@@ -19,6 +19,9 @@ $cod = & curl.exe -sk -o NUL -w '%{http_code}' --max-time 5 ('https://127.0.0.1:
 Linha 'Site (HTTPS)' ($cod -eq '200') ('HTTP ' + $cod)
 $corpo = & curl.exe -sk --max-time 5 ('https://127.0.0.1:' + $PortaHttps + '/api/rota-que-nao-existe')
 Linha 'API pelo IIS' ($corpo -match 'Rota') ([string]$corpo)
+$direta = & curl.exe -sk --max-time 5 ('https://127.0.0.1:' + $PortaHttps + '/api/tempo-real')
+if ($direta -match '"porta":(\d+)') { Linha 'Tempo real direto' $true ('porta ' + $Matches[1]) }
+else { Linha 'Tempo real direto' $false ('desligado: as telas usam o IIS (' + [string]$direta + ')') }
 
 $cert = Get-ChildItem Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Where-Object { $_.Subject -eq ('CN=' + $NomeCertSrv) } | Sort-Object NotAfter -Descending | Select-Object -First 1
 if ($cert) {

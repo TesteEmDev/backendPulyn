@@ -29,10 +29,14 @@ function agruparFila(entradas, colunasChavePorTabela) {
     const id = `${entrada.tabela}|${JSON.stringify(valores)}`;
     let grupo = grupos.get(id);
     if (!grupo) {
-      grupo = { tabela: entrada.tabela, chave: entrada.chave, colunas, valores, ids: [], tentativas: 0 };
+      grupo = { tabela: entrada.tabela, chave: entrada.chave, colunas, valores, ids: [], tentativas: 0, primeiroId: null, ultimoId: null };
       grupos.set(id, grupo);
     }
     grupo.ids.push(entrada.filaId);
+    // Primeira e última alteração da linha: a gravação vai na ordem da primeira, a exclusão na da última (planejarAplicacao)
+    const filaId = Number(entrada.filaId);
+    if (grupo.primeiroId === null || filaId < grupo.primeiroId) grupo.primeiroId = filaId;
+    if (grupo.ultimoId === null || filaId > grupo.ultimoId) grupo.ultimoId = filaId;
     grupo.tentativas = Math.max(grupo.tentativas, Number(entrada.tentativas) || 0);
   }
   return [...grupos.values()];
@@ -140,7 +144,31 @@ function podeEnviarDaEmpresa({ tabela, colunas, linha, empresaId }) {
   return String(linha[coluna]) === String(empresaId);
 }
 
+// Ordem para aplicar um lote de alterações no outro banco. Cada item é uma linha: { tabela, valores (chave), linha (o
+// estado atual; null = foi apagada), primeiro e ultimo (posição da primeira e da última alteração dela na fila) }.
+//   1. primeiro TODAS as gravações, na ordem da PRIMEIRA alteração de cada linha: o pai criado antes do filho;
+//   2. depois TODAS as exclusões, na ordem da ÚLTIMA alteração: o filho apagado antes do pai.
+// Antes as exclusões vinham antes das gravações (ou na posição da primeira alteração). Ex.: a pulseira desvinculada
+// (gravação) e depois a criança apagada: a criança era apagada enquanto a pulseira ainda apontava para ela, o banco
+// recusava e, na puxada da nuvem, o lote voltava a falhar a cada ciclo. Linhas seguidas da mesma tabela viram um passo só.
+function planejarAplicacao(itens) {
+  const juntar = (lista, campo) => {
+    const passos = [];
+    for (const item of lista) {
+      const ultimo = passos[passos.length - 1];
+      if (ultimo && ultimo.tabela === item.tabela) ultimo.itens.push(item[campo]);
+      else passos.push({ tabela: item.tabela, itens: [item[campo]] });
+    }
+    return passos;
+  };
+  const posicao = (valor) => (Number.isFinite(Number(valor)) ? Number(valor) : 0);
+  const gravar = itens.filter((item) => item.linha).sort((a, b) => posicao(a.primeiro) - posicao(b.primeiro));
+  const apagar = itens.filter((item) => !item.linha).sort((a, b) => posicao(a.ultimo) - posicao(b.ultimo));
+  return { gravar: juntar(gravar, 'linha'), apagar: juntar(apagar, 'valores') };
+}
+
 module.exports = {
+  planejarAplicacao,
   aspas,
   colunaDeEmpresa,
   podeEnviarDaEmpresa,

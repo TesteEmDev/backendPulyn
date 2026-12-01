@@ -14,6 +14,7 @@ const {
   ehErroDeConexao,
   colunaDeEmpresa,
   podeEnviarDaEmpresa,
+  planejarAplicacao,
 } = require('../utils/sincronizacaoSql');
 
 test('aspas protege nomes camelCase e aspas dentro do nome', () => {
@@ -45,6 +46,47 @@ test('agruparFila junta a mesma linha, mantém a ordem da primeira ocorrência e
     ['time', 'B', [4]],
   ]);
   assert.equal(grupos[0].tentativas, 2);
+});
+
+test('agruparFila anota a primeira e a última alteração de cada linha', () => {
+  const grupos = agruparFila([
+    { filaId: '10', tabela: 'crianca', chave: { criancaId: 'X' } },
+    { filaId: '11', tabela: 'pulseira', chave: { codigo: 'P' } },
+    { filaId: '12', tabela: 'crianca', chave: { criancaId: 'X' } },
+  ], { crianca: ['criancaId'], pulseira: ['codigo'] });
+  assert.deepEqual(grupos.map((g) => [g.tabela, g.primeiroId, g.ultimoId]), [['crianca', 10, 12], ['pulseira', 11, 11]]);
+});
+
+test('planejarAplicacao grava antes de apagar: a pulseira é desvinculada antes de a criança sumir', () => {
+  // Na origem: criança X editada (10), pulseira P desvinculada (11), criança X apagada (12)
+  const plano = planejarAplicacao([
+    { tabela: 'crianca', valores: ['X'], linha: null, primeiro: 10, ultimo: 12 },
+    { tabela: 'pulseira', valores: ['P'], linha: { codigo: 'P', criancaId: null }, primeiro: 11, ultimo: 11 },
+  ]);
+  assert.deepEqual(plano.gravar, [{ tabela: 'pulseira', itens: [{ codigo: 'P', criancaId: null }] }]);
+  assert.deepEqual(plano.apagar, [{ tabela: 'crianca', itens: [['X']] }]);
+});
+
+test('planejarAplicacao: gravações na ordem da primeira alteração (pai antes do filho, mesmo se o pai mudou depois)', () => {
+  // time T criado (1), criança C criada no time (2), time T editado (3)
+  const plano = planejarAplicacao([
+    { tabela: 'crianca', valores: ['C'], linha: { criancaId: 'C' }, primeiro: 2, ultimo: 2 },
+    { tabela: 'time', valores: ['T'], linha: { timeId: 'T' }, primeiro: 1, ultimo: 3 },
+  ]);
+  assert.deepEqual(plano.gravar.map((p) => p.tabela), ['time', 'crianca']);
+});
+
+test('planejarAplicacao: exclusões na ordem da última alteração (filhos antes do pai, como na exclusão de um evento)', () => {
+  // evento E editado (1), leitura L apagada (2), criança C apagada (3), time T apagado (4), evento E apagado (5)
+  const plano = planejarAplicacao([
+    { tabela: 'evento', valores: ['E'], linha: null, primeiro: 1, ultimo: 5 },
+    { tabela: 'leitura', valores: ['L'], linha: null, primeiro: 2, ultimo: 2 },
+    { tabela: 'crianca', valores: ['C1'], linha: null, primeiro: 3, ultimo: 3 },
+    { tabela: 'crianca', valores: ['C2'], linha: null, primeiro: 3, ultimo: 3 },
+    { tabela: 'time', valores: ['T'], linha: null, primeiro: 4, ultimo: 4 },
+  ]);
+  assert.deepEqual(plano.gravar, []);
+  assert.deepEqual(plano.apagar.map((p) => [p.tabela, p.itens.length]), [['leitura', 1], ['crianca', 2], ['time', 1], ['evento', 1]]);
 });
 
 test('agruparFila trata a chave numérica e a textual como a mesma linha', () => {

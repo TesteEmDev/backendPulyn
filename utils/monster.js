@@ -1,5 +1,5 @@
 const { v4: uuidv4 } = require('uuid');
-const { query, queryOne, allQuery, withTransaction } = require('../database');
+const { query, queryOne, allQuery, withTransaction, DB_DRIVER } = require('../database');
 const { sortearMonstros } = require('./sorteioMonstros');
 const { awardWinnerBonus, escolherLider } = require('./winnerBonus');
 const { classificacaoDosMonstros } = require('./classificacaoMonstros');
@@ -45,6 +45,24 @@ function monsterConflict() {
   const error = new Error('A partida do monstro foi atualizada por outra leitura');
   error.code = 'MONSTER_VERSION_CONFLICT';
   return error;
+}
+
+// Leituras da MESMA equipe esperam a vez: trava a linha do monstro dela até o fim da transação da leitura (a rota de
+// leituras chama processMonsterScan dentro de uma). Antes elas liam a mesma vida ao mesmo tempo, colidiam na versão
+// e, com muitas crianças da equipe atacando juntas, uma podia perder todas as tentativas: o checkpoint mostrava erro.
+// Equipes diferentes seguem em paralelo. Só no PostgreSQL (no SQL Server segue o controle de versão de antes).
+async function travarMonstroDaEquipe(partidaId, timeId) {
+  if (String(DB_DRIVER || '').toLowerCase() !== 'postgres') return;
+  const travadas = await allQuery(
+    `SELECT id FROM monsterCacaEstadoTime
+     WHERE LOWER(partidaId) = LOWER(@partidaId) AND LOWER(timeId) = LOWER(@timeId)
+     FOR UPDATE`,
+    { partidaId, timeId }
+  );
+  // Partida antiga, sem estado por equipe: a vida é da partida inteira
+  if (!travadas.length) {
+    await allQuery('SELECT id FROM monsterCacaPartida WHERE LOWER(id) = LOWER(@partidaId) FOR UPDATE', { partidaId });
+  }
 }
 
 async function getGameForEvent(eventoId, brincadeiraId) {
@@ -415,6 +433,8 @@ async function processMonsterScan({ eventoId, checkpointId, crianca, brincadeira
   );
   if (!team) return { handled: true, accepted: false, error: 'Equipe não pertence ao evento' };
 
+  // Espera a vez da equipe ANTES de ler a vida (assim lê a vida já atualizada pela leitura anterior)
+  await travarMonstroDaEquipe(session.id, crianca.timeId);
   const progressBefore = await getMonsterProgress(eventoId, session.id);
   const currentBefore = progressBefore.find(item => sameId(item.teamId, crianca.timeId));
   if (!currentBefore) {
