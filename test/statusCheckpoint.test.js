@@ -24,3 +24,18 @@ test('sem registro de quando foi vista, ou status que não é online: offline', 
   assert.equal(statusEfetivo(null, haSegundos(1), agora), 'offline');
   assert.equal(statusEfetivo(' ONLINE ', haSegundos(1), agora), 'online');
 });
+
+test('marcarSemSinalComoOffline: só quem está online e sem sinal há mais de 3 min, pela mesma janela das telas', async () => {
+  const { marcarSemSinalComoOffline, ONLINE_ATE_MS } = require('../utils/statusCheckpoint');
+  let sql = null;
+  let params = null;
+  const query = async (texto, valores) => { sql = texto; params = valores; return { rowsAffected: [4] }; };
+  const agora = Date.parse('2026-12-01T15:00:00Z');
+  assert.equal(await marcarSemSinalComoOffline(query, agora), 4);
+  assert.match(sql, /SET status = 'offline'/);
+  assert.match(sql, /= 'online'/, 'só mexe em quem está online');
+  assert.match(sql, /ultimoVisto IS NULL OR ultimoVisto < @limite/);
+  assert.equal(params.limite.getTime(), agora - ONLINE_ATE_MS);
+  assert.equal(ONLINE_ATE_MS, 3 * 60 * 1000);
+  assert.equal(await marcarSemSinalComoOffline(async () => ({}), agora), 0, 'sem rowsAffected: 0');
+});

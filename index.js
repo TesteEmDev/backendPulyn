@@ -116,6 +116,7 @@ const { verifyToken, requireRole, isMaster } = require('./utils/middleware');
 const { eventoDaFamilia } = require('./utils/acessoEventoFamilia');
 const { lerAssinaturas, prepararConexaoUnica, recebeEvento } = require('./utils/conexaoUnica');
 const { iniciarTempoRealDireto } = require('./utils/tempoRealDireto');
+const { marcarSemSinalComoOffline } = require('./utils/statusCheckpoint');
 const WS_JWT_SECRET = process.env.JWT_SECRET || 'sua-chave-secreta-super-segura-2026';
 const {
   TREASURE_GAME_TYPE,
@@ -174,40 +175,21 @@ const interval = setInterval(() => {
   });
 }, 30000);
 
-// ✨ NOVO: Verificar pontoVerificacao offline (não enviaram leitura há 5 minutos)
-// 🔴 DESABILITADO TEMPORARIAMENTE: Causa timeout ao tentar conectar ao banco remoto
-// const offlineCheckInterval = setInterval(async () => {
-//   try {
-//     // Verificar se coluna last_seen existe
-//     const checkColumn = await require('./database').queryOne(`
-//       SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS 
-//       WHERE TABLE_NAME = 'pontoVerificacao' AND COLUMN_NAME = 'last_seen'
-//     `);
-//     
-//     if (!checkColumn) {
-//       // Coluna não existe ainda, pular verificação
-//       return;
-//     }
-//     
-//     const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
-//     
-//     // Marcar como offline se não foram vistos há 5 minutos
-//     await require('./database').query(
-//       `UPDATE pontoVerificacao 
-//        SET status = 'offline' 
-//        WHERE status = 'online'
-//        AND LOWER(COALESCE(proposito, 'game')) = 'game'
-//        AND (last_seen IS NULL OR last_seen < @fiveMinutesAgo)`,
-//       { fiveMinutesAgo }
-//     );
-//   } catch (err) {
-//     console.error('❌ Erro ao verificar pontoVerificacao offline:', err);
-//   }
-// }, 60000); // A cada 1 minuto
+// Checkpoint que parou de dar sinal (desligado, sem Wi-Fi) volta a 'offline' no banco a cada minuto, com a mesma janela
+// das telas (3 min sem heartbeat; utils/statusCheckpoint.js). O requisito para iniciar jogo, o alvo do Caça ao Tesouro e
+// a Zona usam esse status. (A versão antiga estava desligada e usava a coluna last_seen, que não existe mais.)
+const offlineCheckInterval = setInterval(async () => {
+  try {
+    const mudaram = await marcarSemSinalComoOffline(query);
+    if (mudaram) console.log(`📴 [CHECKPOINTS] ${mudaram} checkpoint(s) sem sinal há mais de 3 min marcados como offline`);
+  } catch (err) {
+    console.error('❌ Erro ao marcar checkpoints sem sinal como offline:', err.message);
+  }
+}, 60000);
 
 wss.on('close', () => {
   clearInterval(interval);
-  // clearInterval(offlineCheckInterval); // Desabilitado temporariamente
+  clearInterval(offlineCheckInterval);
 });
 
 // Armazenar WebSocket globalmente para broadcast
@@ -2231,7 +2213,7 @@ async function startServer() {
   } catch (err) {
     console.error('❌ Não foi possível preparar o schema de famílias. Servidor não iniciado:', err);
     clearInterval(interval);
-    // clearInterval(offlineCheckInterval); // Desabilitado temporariamente
+    clearInterval(offlineCheckInterval);
     process.exit(1);
   }
 
@@ -2485,6 +2467,7 @@ async function shutdown(signal) {
   clearInterval(staleTeamCheckpointsInterval);
   clearInterval(eventLifecycleInterval);
   clearInterval(braceletReleaseInterval);
+  clearInterval(offlineCheckInterval);
   wss.clients.forEach((cliente) => cliente.close(1001, 'Servidor reiniciando'));
   tempoRealDireto.fechar();
 
