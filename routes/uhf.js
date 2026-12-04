@@ -565,14 +565,19 @@ async function situacaoDasTags(empresaId, pulseira) {
   };
 }
 
-// Pulseiras com tag extra (para marcar na lista de participantes da recepção).
+// Pulseiras com tag extra (para marcar na lista de participantes da recepção). temLeitores = o buffet usa UHF (sem
+// leitor cadastrado a recepção nem mostra a opção).
 router.get('/tags-extra', verifyToken, requireRole(...RECEPCAO), async (req, res) => {
   try {
-    const linhas = await allQuery(
-      'SELECT codigo, epcExtra FROM pulseira WHERE empresaId = @empresaId AND epcExtra IS NOT NULL ORDER BY codigo',
-      { empresaId: resolveEmpresaId(req) }
-    );
-    res.json(linhas.map((l) => ({ codigo: l.codigo, epcExtra: l.epcExtra })));
+    const empresaId = resolveEmpresaId(req);
+    const [linhas, leitor] = await Promise.all([
+      allQuery(
+        'SELECT codigo, epcExtra FROM pulseira WHERE empresaId = @empresaId AND epcExtra IS NOT NULL ORDER BY codigo',
+        { empresaId }
+      ),
+      queryOne('SELECT leitorId FROM leitorUhf WHERE empresaId = @empresaId LIMIT 1', { empresaId }),
+    ]);
+    res.json({ temLeitores: Boolean(leitor), pulseiras: linhas.map((l) => ({ codigo: l.codigo, epcExtra: l.epcExtra })) });
   } catch (err) {
     responderErro(res, err, 'Erro ao listar tags extras');
   }
