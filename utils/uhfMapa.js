@@ -8,7 +8,7 @@
 // cache em memória.
 // Assim várias instâncias do backend ligadas ao mesmo banco não repetem trabalho nem disputam nada.
 const { queryOne, allQuery } = require('../database');
-const { codigoDoEpc, JANELA_MS } = require('./uhfLote');
+const { codigoDoEpc, epcDoCodigo, JANELA_MS } = require('./uhfLote');
 const { estimarPosicao, sigmaDoMetodo, gradeDeCalor, suavizar, regioesAnonimas, RAIO_PADRAO } = require('./uhfPosicao');
 
 const LARGURA_MAPA = 450;          // mesmo espaço da planta dos checkpoints (components/display/posicaoNoMapa.ts)
@@ -250,25 +250,54 @@ async function buscarEscala(empresaId) {
   return escalaValida(empresa?.mapaMetrosPorUnidade);
 }
 
-// Pulseiras da empresa com a criança vinculada, indexadas pela tag como ela vem do lote (EPC sem zeros à esquerda):
-// pelo EPC vinculado em /admin/uhf e também pelo código NFC (padrão antigo: EPC = código com zeros à esquerda).
-async function buscarPulseiras(empresaId) {
-  const linhas = await allQuery(
-    `SELECT p.codigo, p.epc, c.criancaId, c.nome, c.apelido, c.avatar, c.timeId, c.eventoId
+// Qual EPC vale no mapa para cada pulseira (um só por pulseira, para a criança nunca aparecer duas vezes):
+//   1) a tag extra (pulseira.epcExtra, vinculada pela recepção), quando existe;
+//   2) senão, a tag da própria pulseira: o EPC vinculado em /admin/uhf (pulseira.epc) e também o padrão antigo (EPC =
+//      código NFC com zeros à esquerda), como sempre foi.
+// Com a tag extra, as leituras da tag da própria pulseira ficam fora do mapa.
+// `linhas`: { codigo, epc, epcExtra, ... }. Devolve { porTag: tag -> linha, substituidas: tag -> linha } com a tag como
+// ela vem do lote (EPC sem zeros à esquerda). `substituidas` são as tags de pulseiras que estão usando a extra.
+function indexarPulseirasPorTag(linhas) {
+  const porTag = new Map();
+  const substituidas = new Map();
+  const tagDe = (valor) => (valor ? codigoDoEpc(valor) : '');
+  for (const linha of linhas) {
+    if (linha.epcExtra) continue;
+    const pelaTag = tagDe(linha.codigo);
+    if (pelaTag && !porTag.has(pelaTag)) porTag.set(pelaTag, linha);
+  }
+  for (const linha of linhas) {
+    const pelaTag = linha.epcExtra ? '' : tagDe(linha.epc);
+    if (pelaTag) porTag.set(pelaTag, linha);   // o vínculo explícito ganha do padrão antigo
+  }
+  for (const linha of linhas) {
+    const extra = tagDe(linha.epcExtra);
+    if (!extra) continue;
+    porTag.set(extra, linha);                  // a tag extra ganha de tudo
+    for (const tag of [tagDe(linha.epc), tagDe(linha.codigo)]) {
+      if (tag && tag !== extra && !porTag.has(tag)) substituidas.set(tag, linha);
+    }
+  }
+  return { porTag, substituidas };
+}
+
+// EPC (24 hex) que vale no mapa para uma pulseira: a extra, o vinculado ou o código NFC com zeros (padrão antigo).
+function epcEmUso({ codigo, epc, epcExtra }) {
+  return epcExtra || epc || epcDoCodigo(codigo) || null;
+}
+
+const SELECT_PULSEIRAS = `SELECT p.codigo, p.epc, p.epcExtra, c.criancaId, c.nome, c.apelido, c.avatar, c.timeId, c.eventoId
        FROM pulseira p LEFT JOIN crianca c ON c.criancaId = p.criancaId
-      WHERE p.empresaId = @empresaId`,
-    { empresaId }
-  );
-  const mapa = new Map();
-  for (const linha of linhas) {
-    const pelaTag = codigoDoEpc(linha.codigo);
-    if (pelaTag && !mapa.has(pelaTag)) mapa.set(pelaTag, linha);
-  }
-  for (const linha of linhas) {
-    const pelaTag = linha.epc ? codigoDoEpc(linha.epc) : '';
-    if (pelaTag) mapa.set(pelaTag, linha);   // o vínculo explícito ganha do padrão antigo
-  }
-  return mapa;
+      WHERE p.empresaId = @empresaId`;
+
+// Pulseiras da empresa com a criança vinculada, indexadas pela tag que vale no mapa (indexarPulseirasPorTag).
+async function buscarPulseiras(empresaId) {
+  return indexarPulseirasPorTag(await allQuery(SELECT_PULSEIRAS, { empresaId })).porTag;
+}
+
+// Igual a buscarPulseiras, mais as tags ignoradas por causa da tag extra (para a lista de tags vistas).
+async function buscarPulseirasETagsSubstituidas(empresaId) {
+  return indexarPulseirasPorTag(await allQuery(SELECT_PULSEIRAS, { empresaId }));
 }
 
 // `codigos`: só essas tags (o mapa de uma criança não precisa ler as amostras de todas as pulseiras do buffet).
@@ -414,5 +443,5 @@ async function montarMapa(empresaId, { modo = 'agora', balde, eventoId, timeId, 
 module.exports = {
   BALDES_DO_MODO, SEGUNDOS_CORREDOR, LARGURA_MAPA, ALTURA_MAPA, ESCALA_PADRAO, TOLERANCIA_MS, LEITOR_ONLINE_MS, MODOS_MAPA, pesoDaIdade,
   ultimoBaldeFechado, calcularBalde, juntarBaldes, celulasDaGrade, filtroDePulseiras, montarMapa, invalidarMapa, buscarAntenas, buscarPulseiras,
-  buscarCiclos, chaveCiclos,
+  buscarPulseirasETagsSubstituidas, indexarPulseirasPorTag, epcEmUso, buscarCiclos, chaveCiclos,
 };

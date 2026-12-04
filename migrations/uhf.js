@@ -6,6 +6,8 @@
 // amostraUhf: resumo de uma pulseira numa antena numa janela de 5 s (balde; até out/2026 eram 20 s). Fica 7 dias.
 // empresa.mapaMetrosPorUnidade: escala da planta, para os cálculos em metros.
 // pulseira.epc: EPC gravado na tag UHF da pulseira (24 hex), vinculado na tela /admin/uhf.
+// pulseira.epcExtra: tag UHF extra (de alcance maior) presa à pulseira, vinculada pela recepção. Quando existe, é ela
+//   que vale no mapa de calor e a tag da própria pulseira é ignorada (um único EPC por pulseira; utils/uhfMapa.js).
 const { query, DB_DRIVER } = require('../database');
 
 async function ensureUhfSchema() {
@@ -15,6 +17,8 @@ async function ensureUhfSchema() {
   await query('ALTER TABLE empresa ADD COLUMN IF NOT EXISTS mapaMetrosPorUnidade numeric');
   await query('ALTER TABLE pulseira ADD COLUMN IF NOT EXISTS epc varchar(24)');
   await query('CREATE UNIQUE INDEX IF NOT EXISTS ux_pulseira_empresa_epc ON pulseira (empresaId, epc) WHERE epc IS NOT NULL');
+  await query('ALTER TABLE pulseira ADD COLUMN IF NOT EXISTS epcExtra varchar(24)');
+  await query('CREATE UNIQUE INDEX IF NOT EXISTS ux_pulseira_empresa_epcextra ON pulseira (empresaId, epcExtra) WHERE epcExtra IS NOT NULL');
 
   await query(`
     CREATE TABLE IF NOT EXISTS leitorUhf (
