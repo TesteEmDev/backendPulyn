@@ -15,11 +15,13 @@ const {
 } = require('../utils/uhfLote');
 const { ajustarCalibracao } = require('../utils/uhfPosicao');
 const {
-  montarMapa, invalidarMapa, buscarAntenas, buscarPulseiras, buscarCiclos, chaveCiclos, LEITOR_ONLINE_MS, MODOS_MAPA,
+  montarMapa, invalidarMapa, buscarAntenas, buscarCiclos, chaveCiclos, LEITOR_ONLINE_MS, MODOS_MAPA,
+  buscarPulseirasETagsSubstituidas, indexarPulseirasPorTag, epcEmUso,
 } = require('../utils/uhfMapa');
 
 const ADMIN = ['admin', 'master'];
 const VER_MAPA = ['admin', 'master', 'game_master'];
+const RECEPCAO = ['admin', 'master', 'reception'];   // vínculo da tag extra (a recepção prende a tag na pulseira)
 const RETENCAO_DIAS = 7;
 
 function resolveEmpresaId(req) {
@@ -413,17 +415,17 @@ router.post('/antenas/:id/calibrar', verifyToken, requireRole(...ADMIN), async (
 // ---------- vínculo pulseira <-> EPC ----------
 
 // Tags lidas pelos leitores nos últimos 2 minutos (uma por tag, a mais recente primeiro), com a pulseira já vinculada.
-router.get('/tags-vistas', verifyToken, requireRole(...ADMIN), async (req, res) => {
+router.get('/tags-vistas', verifyToken, requireRole(...RECEPCAO), async (req, res) => {
   try {
     const empresaId = resolveEmpresaId(req);
-    const [amostras, antenas, pulseiras] = await Promise.all([
+    const [amostras, antenas, { porTag: pulseiras, substituidas }] = await Promise.all([
       allQuery(
         `SELECT COALESCE(vistoEm, balde) AS balde, antenaId, codigo, n, rssiMax FROM amostraUhf
           WHERE empresaId = @empresaId AND balde > @desde`,
         { empresaId, desde: new Date(Date.now() - 2 * 60 * 1000) }
       ),
       buscarAntenas(empresaId),
-      buscarPulseiras(empresaId),
+      buscarPulseirasETagsSubstituidas(empresaId),
     ]);
     const nomeDaAntena = new Map(antenas.map((a) => [String(a.antenaId).toLowerCase(), a.nome || `${a.leitorNome} · porta ${a.porta}`]));
     const porTag = new Map();
@@ -440,10 +442,16 @@ router.get('/tags-vistas', verifyToken, requireRole(...ADMIN), async (req, res) 
       .slice(0, 50)
       .map((t) => {
         const pulseira = pulseiras.get(t.tag);
+        const substituida = substituidas.get(t.tag);
         return {
           tag: t.tag, epc: epcDoCodigo(t.tag), ultimaVez: new Date(t.ultimaVez).toISOString(), rssiMax: t.rssiMax, n: t.n,
           antenas: [...t.antenas],
-          pulseira: pulseira ? { codigo: pulseira.codigo, nome: pulseira.apelido || pulseira.nome || null } : null,
+          pulseira: pulseira ? {
+            codigo: pulseira.codigo, nome: pulseira.apelido || pulseira.nome || null,
+            extra: Boolean(pulseira.epcExtra) && codigoDoEpc(pulseira.epcExtra) === t.tag,
+          } : null,
+          // Tag da própria pulseira que está usando a tag extra: é dela, mas não vale no mapa.
+          substituida: substituida ? { codigo: substituida.codigo, nome: substituida.apelido || substituida.nome || null } : null,
         };
       });
     res.json(tags);
@@ -455,13 +463,16 @@ router.get('/tags-vistas', verifyToken, requireRole(...ADMIN), async (req, res) 
 router.get('/pulseiras', verifyToken, requireRole(...ADMIN), async (req, res) => {
   try {
     const linhas = await allQuery(
-      `SELECT p.codigo, p.epc, p.status, c.nome, c.apelido
+      `SELECT p.codigo, p.epc, p.epcExtra, p.status, c.nome, c.apelido
          FROM pulseira p LEFT JOIN crianca c ON c.criancaId = p.criancaId
         WHERE p.empresaId = @empresaId
         ORDER BY p.codigo`,
       { empresaId: resolveEmpresaId(req) }
     );
-    res.json(linhas.map((l) => ({ codigo: l.codigo, epc: l.epc || null, status: l.status, crianca: l.apelido || l.nome || null })));
+    res.json(linhas.map((l) => ({
+      codigo: l.codigo, epc: l.epc || null, epcExtra: l.epcExtra || null, emUso: l.epcExtra ? 'extra' : 'pulseira',
+      status: l.status, crianca: l.apelido || l.nome || null,
+    })));
   } catch (err) {
     responderErro(res, err, 'Erro ao listar pulseiras');
   }
@@ -486,6 +497,11 @@ router.put('/pulseiras/:codigo/epc', verifyToken, requireRole(...ADMIN), async (
         { empresaId, epc, codigo: pulseira.codigo }
       );
       if (outra) throw erroHttp(`Este EPC já está vinculado à pulseira ${outra.codigo}`, 409);
+      const extraDe = await queryOne(
+        'SELECT codigo FROM pulseira WHERE empresaId = @empresaId AND epcExtra = @epc',
+        { empresaId, epc }
+      );
+      if (extraDe) throw erroHttp(`Este EPC é a tag extra da pulseira ${extraDe.codigo}`, 409);
     }
 
     await query('UPDATE pulseira SET epc = @epc WHERE empresaId = @empresaId AND codigo = @codigo', { epc, empresaId, codigo: pulseira.codigo });
@@ -494,6 +510,125 @@ router.put('/pulseiras/:codigo/epc', verifyToken, requireRole(...ADMIN), async (
   } catch (err) {
     if (err.code === '23505') return res.status(409).json({ error: 'Este EPC já está vinculado a outra pulseira' });
     responderErro(res, err, 'Erro ao vincular EPC');
+  }
+});
+
+// ---------- tag extra (recepção) ----------
+// A tag extra é uma tag UHF de alcance maior presa à pulseira. Com ela, é ela que vale no mapa de calor e a tag da
+// própria pulseira é ignorada (utils/uhfMapa.js, indexarPulseirasPorTag). A recepção vincula e retira.
+
+async function pulseiraDaEmpresa(empresaId, codigo) {
+  const pulseira = await queryOne(
+    `SELECT p.codigo, p.epc, p.epcExtra, c.nome, c.apelido
+       FROM pulseira p LEFT JOIN crianca c ON c.criancaId = p.criancaId
+      WHERE p.empresaId = @empresaId AND UPPER(p.codigo) = UPPER(@codigo)`,
+    { empresaId, codigo: String(codigo || '') }
+  );
+  if (!pulseira) throw erroHttp('Pulseira não encontrada', 404);
+  return pulseira;
+}
+
+// Última vez que cada tag (como vem do lote) foi lida por uma antena, nos dias guardados.
+async function ultimaLeituraDasTags(empresaId, tags) {
+  const validas = [...new Set(tags.filter(Boolean))];
+  if (!validas.length) return new Map();
+  const params = { empresaId };
+  validas.forEach((tag, i) => { params[`t${i}`] = tag; });
+  const linhas = await allQuery(
+    `SELECT codigo, MAX(COALESCE(vistoEm, balde)) AS vistaEm FROM amostraUhf
+      WHERE empresaId = @empresaId AND codigo IN (${validas.map((_, i) => `@t${i}`).join(', ')})
+      GROUP BY codigo`,
+    params
+  );
+  return new Map(linhas.map((l) => [l.codigo, l.vistaEm ? new Date(l.vistaEm).toISOString() : null]));
+}
+
+async function situacaoDasTags(empresaId, pulseira) {
+  const tagDaPulseira = codigoDoEpc(pulseira.epc || pulseira.codigo);
+  const tagExtra = pulseira.epcExtra ? codigoDoEpc(pulseira.epcExtra) : '';
+  const [vistas, leitor] = await Promise.all([
+    ultimaLeituraDasTags(empresaId, [tagDaPulseira, tagExtra]),
+    queryOne('SELECT leitorId FROM leitorUhf WHERE empresaId = @empresaId LIMIT 1', { empresaId }),
+  ]);
+  return {
+    codigo: pulseira.codigo,
+    crianca: pulseira.apelido || pulseira.nome || null,
+    temLeitores: Boolean(leitor),
+    epcEmUso: epcEmUso(pulseira),
+    pulseira: {
+      epc: pulseira.epc || epcDoCodigo(pulseira.codigo) || null,
+      vinculado: Boolean(pulseira.epc),          // false = padrão antigo (código NFC com zeros à esquerda)
+      emUso: !pulseira.epcExtra,
+      vistaEm: vistas.get(tagDaPulseira) || null,
+    },
+    extra: pulseira.epcExtra ? { epc: pulseira.epcExtra, emUso: true, vistaEm: vistas.get(tagExtra) || null } : null,
+  };
+}
+
+// Pulseiras com tag extra (para marcar na lista de participantes da recepção). temLeitores = o buffet usa UHF (sem
+// leitor cadastrado a recepção nem mostra a opção).
+router.get('/tags-extra', verifyToken, requireRole(...RECEPCAO), async (req, res) => {
+  try {
+    const empresaId = resolveEmpresaId(req);
+    const [linhas, leitor] = await Promise.all([
+      allQuery(
+        'SELECT codigo, epcExtra FROM pulseira WHERE empresaId = @empresaId AND epcExtra IS NOT NULL ORDER BY codigo',
+        { empresaId }
+      ),
+      queryOne('SELECT leitorId FROM leitorUhf WHERE empresaId = @empresaId LIMIT 1', { empresaId }),
+    ]);
+    res.json({ temLeitores: Boolean(leitor), pulseiras: linhas.map((l) => ({ codigo: l.codigo, epcExtra: l.epcExtra })) });
+  } catch (err) {
+    responderErro(res, err, 'Erro ao listar tags extras');
+  }
+});
+
+// Situação das duas tags de uma pulseira: a da própria pulseira e a extra, qual está em uso e quando foi lida.
+router.get('/pulseiras/:codigo/tags', verifyToken, requireRole(...RECEPCAO), async (req, res) => {
+  try {
+    const empresaId = resolveEmpresaId(req);
+    res.json(await situacaoDasTags(empresaId, await pulseiraDaEmpresa(empresaId, req.params.codigo)));
+  } catch (err) {
+    responderErro(res, err, 'Erro ao buscar as tags da pulseira');
+  }
+});
+
+// Confere se `tag` (como vem do lote) pode ser a tag extra de `pulseira`. Lança 400/409 se não puder.
+function conferirTagExtra(todas, pulseira, tag) {
+  // A tag não pode ser de outra pulseira de nenhum jeito: EPC vinculado, tag extra ou código NFC com zeros.
+  const { porTag, substituidas } = indexarPulseirasPorTag(todas);
+  const dona = porTag.get(tag) || substituidas.get(tag);
+  if (!dona) return;
+  const ehAExtraAtual = dona.epcExtra && codigoDoEpc(dona.epcExtra) === tag;
+  if (dona.codigo === pulseira.codigo) {
+    if (!ehAExtraAtual) throw erroHttp('Esta é a tag da própria pulseira, não uma tag extra', 400);
+    return;
+  }
+  throw erroHttp(`Esta tag já é da pulseira ${dona.codigo}${ehAExtraAtual ? ' (tag extra)' : ''}`, 409);
+}
+
+// { epc: 'E2801170...' } vincula a tag extra; { epc: null } retira (volta a valer a tag da pulseira).
+router.put('/pulseiras/:codigo/epc-extra', verifyToken, requireRole(...RECEPCAO), async (req, res) => {
+  try {
+    const empresaId = resolveEmpresaId(req);
+    const pulseira = await pulseiraDaEmpresa(empresaId, req.params.codigo);
+
+    let epcExtra = null;
+    if (req.body?.epc) {
+      epcExtra = epcDoCodigo(req.body.epc);
+      const tag = epcExtra ? codigoDoEpc(epcExtra) : '';
+      if (!tag) throw erroHttp('EPC inválido: use até 24 caracteres hexadecimais (0-9, A-F)', 400);
+      const todas = await allQuery('SELECT codigo, epc, epcExtra FROM pulseira WHERE empresaId = @empresaId', { empresaId });
+      conferirTagExtra(todas, pulseira, tag);
+    }
+
+    await query('UPDATE pulseira SET epcExtra = @epcExtra WHERE empresaId = @empresaId AND codigo = @codigo',
+      { epcExtra, empresaId, codigo: pulseira.codigo });
+    invalidarMapa(empresaId);
+    res.json(await situacaoDasTags(empresaId, { ...pulseira, epcExtra }));
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Esta tag já é a tag extra de outra pulseira' });
+    responderErro(res, err, 'Erro ao vincular a tag extra');
   }
 });
 
@@ -561,3 +696,4 @@ router.get('/familia/crianca/:criancaId', verifyToken, requireRole('family'), as
 });
 
 module.exports = router;
+module.exports.conferirTagExtra = conferirTagExtra;   // exportada para os testes

@@ -147,7 +147,7 @@ router.post('/devolver', async (req, res) => {
         } else {
           await tx.query(
             `UPDATE pulseira
-             SET empresaId = @master, statusTransferencia = @estoque, empresaDestinoId = NULL, enviadoEm = NULL, recebidoDoMasterEm = NULL, epc = NULL
+             SET empresaId = @master, statusTransferencia = @estoque, empresaDestinoId = NULL, enviadoEm = NULL, recebidoDoMasterEm = NULL, epc = NULL, epcExtra = NULL
              WHERE empresaId = @empresaId AND codigo = @codigo`,
             { master: master.empresaId, estoque: STATUS.ESTOQUE, empresaId, codigo }
           );
