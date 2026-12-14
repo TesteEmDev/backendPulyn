@@ -4,6 +4,7 @@ const express = require('express');
 const router = express.Router();
 const { query, queryOne, allQuery, withTransaction } = require('../database');
 const { verifyToken, requireRole } = require('../utils/middleware');
+const { varrerRede, normalizarMac: normalizarMacDeRede } = require('../utils/descobrirIp');
 const {
   STATUS, PROPOSITOS, normalizarMac, normalizarEpc,
   podeTransferir, podeExcluir,
@@ -16,8 +17,30 @@ const informouNumero = (corpo) => corpo && corpo.numCheck !== undefined && corpo
 
 router.use(verifyToken, requireRole('master'));
 
+// IPv4 da placa. Vazio vira null (apaga o IP); inválido devolve { ok: false }. O heartbeat também grava este campo.
+function normalizarIp(valor) {
+  const ip = String(valor ?? '').trim();
+  if (!ip) return { ok: true, valor: null };
+  const partes = ip.split('.');
+  const valido = partes.length === 4 && partes.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255);
+  if (!valido) return { ok: false, erro: `IP inválido: "${ip}". Use o formato 192.168.0.50` };
+  return { ok: true, valor: partes.map(Number).join('.') };
+}
+
+// Aceita o valor do banco (game) e o rótulo da tela/planilha (Jogos, Recepção, Pontuação).
+const SINONIMOS_PROPOSITO = {
+  jogos: 'game', jogo: 'game', recepcao: 'reception', pontuacao: 'score',
+};
+function normalizarProposito(valor) {
+  const texto = String(valor ?? '').trim().toLowerCase();
+  if (!texto) return null;
+  const semAcento = texto.normalize('NFD').replace(/[̀-ͯ]/g, '');
+  const proposito = SINONIMOS_PROPOSITO[semAcento] || semAcento;
+  return PROPOSITOS.includes(proposito) ? proposito : undefined;
+}
+
 const COLUNAS = `
-  p.id, p.numCheck, p.macAddress, p.nome, p.tipo, p.proposito, p.status, p.ultimoVisto,
+  p.id, p.numCheck, p.macAddress, p.ip, p.nome, p.tipo, p.proposito, p.status, p.ultimoVisto,
   p.statusTransferencia, p.empresaId, p.empresaDestinoId, p.eventoId, p.transferidoEm, p.criadoEm,
   p.devolvidoEm, p.devolvidoMotivo, p.devolvidoPorNome, p.epc,
   e.nome AS empresaNome, d.nome AS empresaDestinoNome`;
@@ -116,14 +139,17 @@ router.post('/', async (req, res) => {
       if (epcExistente) return res.status(409).json({ error: `O EPC ${epc.valor} já está cadastrado (checkpoint ${epcExistente.id})` });
     }
 
+    const ip = normalizarIp(req.body.ip);
+    if (!ip.ok) return res.status(400).json({ error: ip.erro });
+
     // Sem id nem chave no INSERT: o banco gera o id (autoincremento) e o gatilho copia o mesmo número para o
     // checkpointId (migrations/checkpointIdNumerico.js). O nome padrão leva o id, que só existe depois do INSERT.
     const id = await withTransaction(async (tx) => {
       const { id: novoId } = await tx.queryOne(
-        `INSERT INTO pontoVerificacao (nome, tipo, proposito, macAddress, epc, statusTransferencia, empresaId, eventoId)
-         VALUES (@nome, @tipo, @proposito, @mac, @epc, @estoque, NULL, NULL)
+        `INSERT INTO pontoVerificacao (nome, tipo, proposito, macAddress, ip, epc, statusTransferencia, empresaId, eventoId)
+         VALUES (@nome, @tipo, @proposito, @mac, @ip, @epc, @estoque, NULL, NULL)
          RETURNING id`,
-        { nome: nomeInformado || 'Checkpoint', tipo, proposito, mac, epc: epc.valor, estoque: STATUS.ESTOQUE }
+        { nome: nomeInformado || 'Checkpoint', tipo, proposito, mac, ip: ip.valor, epc: epc.valor, estoque: STATUS.ESTOQUE }
       );
       if (!nomeInformado) await tx.query('UPDATE pontoVerificacao SET nome = @nome WHERE id = @id', { nome: `Checkpoint ${novoId}`, id: novoId });
       return Number(novoId);
@@ -137,7 +163,161 @@ router.post('/', async (req, res) => {
   }
 });
 
-// Edita nome, tipo, finalidade, MAC e (enquanto não aceito) o número.
+// Importa uma lista (a tela lê a planilha e manda as linhas). Cada linha é independente: uma com erro não impede as outras.
+//  - MAC ainda não cadastrado: entra no estoque como novo.
+//  - MAC já cadastrado: atualiza só o que a linha traz preenchido (IP, nome, tipo, finalidade, EPC); célula vazia não apaga nada.
+// Resposta: { criados, atualizados, semMudanca, erros: [{ linha, mac, erro }] }. `linha` é a posição na planilha (cabeçalho = 1).
+router.post('/importar', async (req, res) => {
+  try {
+    const linhas = Array.isArray(req.body.linhas) ? req.body.linhas : [];
+    if (linhas.length === 0) return res.status(400).json({ error: 'A lista está vazia' });
+    if (linhas.length > 1000) return res.status(400).json({ error: 'Importe no máximo 1000 checkpoints por vez' });
+
+    const resultado = { criados: 0, atualizados: 0, semMudanca: 0, erros: [] };
+    const vistos = new Set();
+
+    for (let i = 0; i < linhas.length; i++) {
+      const dados = linhas[i] || {};
+      const numeroDaLinha = i + 2;
+      const falhar = (erro) => resultado.erros.push({ linha: numeroDaLinha, mac: String(dados.macAddress ?? '').trim(), erro });
+
+      try {
+        const mac = normalizarMac(dados.macAddress);
+        if (!mac) { falhar('MAC inválido: use o formato AA:BB:CC:DD:EE:FF'); continue; }
+        if (vistos.has(mac)) { falhar(`O MAC ${mac} aparece mais de uma vez na lista`); continue; }
+        vistos.add(mac);
+
+        const ip = normalizarIp(dados.ip);
+        if (!ip.ok) { falhar(ip.erro); continue; }
+
+        const epc = normalizarEpc(dados.epc);
+        if (!epc.ok) { falhar(epc.erro); continue; }
+
+        const proposito = normalizarProposito(dados.proposito);
+        if (proposito === undefined) { falhar('Finalidade inválida: use game, reception ou score'); continue; }
+
+        const tipo = String(dados.tipo ?? '').trim().toUpperCase();
+        if (tipo.length > 20) { falhar('O tipo deve ter até 20 caracteres'); continue; }
+
+        const nome = String(dados.nome ?? '').trim();
+        if (nome.length > 100) { falhar('O nome deve ter até 100 caracteres'); continue; }
+
+        const atual = await queryOne(
+          'SELECT id, nome, tipo, proposito, epc, ip FROM pontoVerificacao WHERE macAddress = @mac',
+          { mac }
+        );
+
+        if (epc.valor) {
+          const emUso = await epcEmUso(epc.valor, atual ? atual.id : null);
+          if (emUso) { falhar(`O EPC ${epc.valor} já está cadastrado (checkpoint ${emUso.id})`); continue; }
+        }
+
+        if (!atual) {
+          await withTransaction(async (tx) => {
+            const { id: novoId } = await tx.queryOne(
+              `INSERT INTO pontoVerificacao (nome, tipo, proposito, macAddress, ip, epc, statusTransferencia, empresaId, eventoId)
+               VALUES (@nome, @tipo, @proposito, @mac, @ip, @epc, @estoque, NULL, NULL)
+               RETURNING id`,
+              { nome: nome || 'Checkpoint', tipo: tipo || 'NFC', proposito: proposito || 'game', mac, ip: ip.valor, epc: epc.valor, estoque: STATUS.ESTOQUE }
+            );
+            if (!nome) await tx.query('UPDATE pontoVerificacao SET nome = @nome WHERE id = @id', { nome: `Checkpoint ${novoId}`, id: novoId });
+          });
+          resultado.criados++;
+          continue;
+        }
+
+        const campos = [];
+        const params = { id: atual.id };
+        const mudar = (coluna, valor, valorAtual) => {
+          if (valor === null || valor === undefined || valor === '' || valor === valorAtual) return;
+          campos.push(`${coluna} = @${coluna}`);
+          params[coluna] = valor;
+        };
+        mudar('ip', ip.valor, atual.ip);
+        mudar('nome', nome, atual.nome);
+        mudar('tipo', tipo, atual.tipo);
+        mudar('proposito', proposito, atual.proposito);
+        mudar('epc', epc.valor, atual.epc);
+
+        if (campos.length === 0) { resultado.semMudanca++; continue; }
+        await query(`UPDATE pontoVerificacao SET ${campos.join(', ')}, atualizadoEm = now() WHERE id = @id`, params);
+        resultado.atualizados++;
+      } catch (err) {
+        falhar(err.message);
+      }
+    }
+
+    console.log(`📥 [MASTER-CHECKPOINTS] Importação: ${resultado.criados} criado(s), ${resultado.atualizados} atualizado(s), ${resultado.semMudanca} sem mudança, ${resultado.erros.length} com erro`);
+    res.json(resultado);
+  } catch (err) {
+    console.error('❌ [MASTER-CHECKPOINTS] Erro ao importar:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Descobre o IP pelo MAC: o servidor varre a rede dele e lê a tabela ARP (utils/descobrirIp.js). Só acha aparelhos
+// na MESMA rede do servidor (o servidor local do buffet); na nuvem a resposta explica que não dá.
+//  - POST /descobrir-ips           -> uma varredura, atualiza todos os checkpoints que têm MAC. Corpo opcional: { ids: [..] }
+//  - POST /:id/descobrir-ip        -> o mesmo para um checkpoint só
+async function descobrirEGravar(checkpoints) {
+  const { redes, tabela } = await varrerRede();
+  if (redes.length === 0) return { semRede: true, resultados: [] };
+
+  const resultados = [];
+  for (const cp of checkpoints) {
+    const ip = tabela.get(normalizarMacDeRede(cp.macAddress)) || null;
+    if (!ip) { resultados.push({ id: cp.id, nome: cp.nome, macAddress: cp.macAddress, ip: null, mudou: false }); continue; }
+    const mudou = ip !== cp.ip;
+    if (mudou) await query('UPDATE pontoVerificacao SET ip = @ip, atualizadoEm = now() WHERE id = @id', { ip, id: cp.id });
+    resultados.push({ id: cp.id, nome: cp.nome, macAddress: cp.macAddress, ip, mudou });
+  }
+  return { semRede: false, resultados };
+}
+
+const ERRO_SEM_REDE = 'Este servidor não está numa rede local (provavelmente é o da nuvem), então não consegue procurar aparelhos pelo MAC. Faça isso no servidor local do buffet.';
+
+router.post('/descobrir-ips', async (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? [...new Set(req.body.ids.map(Number))].filter((n) => Number.isInteger(n) && n > 0) : null;
+    let checkpoints = await allQuery('SELECT id, nome, macAddress, ip FROM pontoVerificacao WHERE macAddress IS NOT NULL ORDER BY id');
+    if (ids) checkpoints = checkpoints.filter((cp) => ids.includes(Number(cp.id)));
+
+    const { semRede, resultados } = await descobrirEGravar(checkpoints);
+    if (semRede) return res.status(409).json({ error: ERRO_SEM_REDE });
+    res.json({
+      procurados: resultados.length,
+      encontrados: resultados.filter((r) => r.ip).length,
+      atualizados: resultados.filter((r) => r.mudou).length,
+      resultados,
+    });
+  } catch (err) {
+    console.error('❌ [MASTER-CHECKPOINTS] Erro ao descobrir IPs:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/:id/descobrir-ip', async (req, res) => {
+  try {
+    const id = lerId(req, res);
+    if (id === null) return;
+
+    const cp = await queryOne('SELECT id, nome, macAddress, ip FROM pontoVerificacao WHERE id = @id', { id });
+    if (!cp) return res.status(404).json({ error: 'Checkpoint não encontrado' });
+    if (!cp.macAddress) return res.status(400).json({ error: 'Este checkpoint não tem MAC cadastrado' });
+
+    const { semRede, resultados } = await descobrirEGravar([cp]);
+    if (semRede) return res.status(409).json({ error: ERRO_SEM_REDE });
+    if (!resultados[0].ip) {
+      return res.status(404).json({ error: `Não achei o MAC ${cp.macAddress} na rede. Confira se a placa está ligada e conectada ao mesmo Wi-Fi do servidor.` });
+    }
+    res.json(await buscar(id));
+  } catch (err) {
+    console.error('❌ [MASTER-CHECKPOINTS] Erro ao descobrir IP:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Edita nome, tipo, finalidade, MAC, IP e (enquanto não aceito) o número.
 router.patch('/:id', async (req, res) => {
   try {
     const id = lerId(req, res);
@@ -166,6 +346,12 @@ router.patch('/:id', async (req, res) => {
       }
       campos.push('epc = @epc');
       params.epc = epc.valor;
+    }
+    if (req.body.ip !== undefined) {
+      const ip = normalizarIp(req.body.ip);
+      if (!ip.ok) return res.status(400).json({ error: ip.erro });
+      campos.push('ip = @ip');
+      params.ip = ip.valor;
     }
     if (req.body.nome !== undefined) {
       const nome = String(req.body.nome).trim();
