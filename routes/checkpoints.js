@@ -5,6 +5,7 @@ const { query, queryOne, allQuery } = require('../database');
 const { semIdNovo, STATUS } = require('../utils/checkpointTransferencia');
 const { verifyToken, isMaster, requireRole } = require('../utils/middleware');
 const comandos = require('../utils/comandosCheckpoint');
+const trocaServidor = require('../utils/trocaServidorCheckpoints');
 const { entrarNoEventoAtivo } = require('../utils/checkpointsDoEvento');
 const { getCheckpointTreasureStatus } = require('../utils/treasure');
 const { getCheckpointMonsterStatus } = require('../utils/monster');
@@ -108,10 +109,14 @@ router.post('/:checkpointId/heartbeat', async (req, res) => {
     // e se já foi aceito.
     // comando = teste de LED/som pedido pelo admin (utils/comandosCheckpoint.js); a recepção só o recebe por aqui.
     const comando = comandos.retirar(checkpoint.checkpointId);
+    // Troca em massa do servidor (pedida pelo master): a placa testa o endereço novo e, se der certo, salva e reinicia.
+    // Ela informa o endereço em uso (`servidor`) e, se o teste falhou, o motivo (`trocaErro`).
+    const novoServidor = trocaServidor.aoReceberHeartbeat(checkpoint.checkpointId, req.body || {});
     res.json({
       ok: true, message: 'Checkpoint online', timestamp: now,
       numCheck: checkpoint.numCheck, statusTransferencia: checkpoint.statusTransferencia,
       ...(comando ? { comando } : {}),
+      ...(novoServidor ? { novoServidor } : {}),
     });
   } catch (err) {
     console.error('❌ Erro ao processar heartbeat:', err);

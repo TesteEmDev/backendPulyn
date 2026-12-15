@@ -5,6 +5,8 @@ const router = express.Router();
 const { query, queryOne, allQuery, withTransaction } = require('../database');
 const { verifyToken, requireRole } = require('../utils/middleware');
 const { varrerRede, normalizarMac: normalizarMacDeRede } = require('../utils/descobrirIp');
+const { statusEfetivo } = require('../utils/statusCheckpoint');
+const trocaServidor = require('../utils/trocaServidorCheckpoints');
 const {
   STATUS, PROPOSITOS, normalizarMac, normalizarEpc,
   podeTransferir, podeExcluir,
@@ -89,6 +91,79 @@ router.get('/buffets', async (req, res) => {
     console.error('❌ [MASTER-CHECKPOINTS] Erro ao listar buffets:', err);
     res.status(500).json({ error: err.message });
   }
+});
+
+// ---- Troca em massa do endereço do servidor (utils/trocaServidorCheckpoints.js) ----
+
+// Escolhe os checkpoints. `ids` (ids do banco) vale sozinho; sem ele, `empresaId` filtra por buffet (vazio = todos).
+// Só entram os que já são de um buffet (aceitos) e estão online: placa desligada não recebe o pedido.
+async function alvosDaTroca(corpo) {
+  const params = { aceito: STATUS.ACEITO };
+  let onde = 'p.statusTransferencia = @aceito AND p.checkpointId IS NOT NULL';
+  if (Array.isArray(corpo.ids) && corpo.ids.length > 0) {
+    const ids = corpo.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    if (ids.length === 0) return { erro: 'Escolha ao menos um checkpoint' };
+    onde += ` AND p.id IN (${ids.map((_, i) => `@i${i}`).join(', ')})`;
+    ids.forEach((id, i) => { params[`i${i}`] = id; });
+  } else if (corpo.empresaId) {
+    onde += ' AND p.empresaId = @empresaId';
+    params.empresaId = String(corpo.empresaId);
+  }
+  const linhas = await allQuery(
+    `SELECT p.id, p.checkpointId, p.nome, p.status, p.ultimoVisto, e.nome AS empresaNome
+     FROM pontoVerificacao p LEFT JOIN empresa e ON e.empresaId = p.empresaId WHERE ${onde} ORDER BY p.id`,
+    params
+  );
+  return { linhas };
+}
+
+// Pede a troca. Corpo: { servidor, ids? | empresaId? }. Só os online recebem; o resto vem em `ignorados`.
+router.post('/trocar-servidor', async (req, res) => {
+  try {
+    const servidor = trocaServidor.normalizarServidor(req.body?.servidor);
+    if (!servidor) {
+      return res.status(400).json({ error: 'Endereço inválido. Use https:// e nada mais, por exemplo https://192.168.0.60' });
+    }
+    const { linhas, erro } = await alvosDaTroca(req.body || {});
+    if (erro) return res.status(400).json({ error: erro });
+
+    const online = linhas.filter((c) => statusEfetivo(c.status, c.ultimoVisto) === 'online');
+    const offline = linhas.filter((c) => !online.includes(c));
+    if (online.length === 0) {
+      return res.status(409).json({ error: 'Nenhum dos checkpoints escolhidos está online agora', ignorados: offline.map((c) => c.nome) });
+    }
+    trocaServidor.agendar(online.map((c) => c.checkpointId), servidor);
+    console.log(`🔁 [MASTER-CHECKPOINTS] ${req.user?.email || 'master'} pediu a troca de servidor para ${servidor} em ${online.length} checkpoint(s)`);
+    res.json({
+      servidor,
+      agendados: online.map((c) => ({ id: c.id, checkpointId: c.checkpointId, nome: c.nome })),
+      ignorados: offline.map((c) => ({ id: c.id, nome: c.nome })),
+      esperaSegundos: 60,
+    });
+  } catch (err) {
+    console.error('❌ [MASTER-CHECKPOINTS] Erro ao pedir a troca de servidor:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Como está cada pedido (aguardando / trocado / falhou), com o nome do checkpoint
+router.get('/trocar-servidor', async (req, res) => {
+  try {
+    const pedidos = trocaServidor.listar();
+    if (pedidos.length === 0) return res.json([]);
+    const nomes = await allQuery('SELECT id, checkpointId, nome FROM pontoVerificacao WHERE checkpointId IS NOT NULL');
+    const porCheckpoint = new Map(nomes.map((c) => [String(c.checkpointId).toLowerCase(), c]));
+    res.json(pedidos.map((p) => ({ ...p, id: porCheckpoint.get(p.checkpointId)?.id ?? null, nome: porCheckpoint.get(p.checkpointId)?.nome ?? p.checkpointId })));
+  } catch (err) {
+    console.error('❌ [MASTER-CHECKPOINTS] Erro ao ver a troca de servidor:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Cancela os pedidos que ainda não foram entregues (endereço digitado errado, por exemplo). Quem já trocou, trocou.
+router.post('/trocar-servidor/cancelar', (req, res) => {
+  const pendentes = trocaServidor.listar().filter((p) => p.estado === 'aguardando').map((p) => p.checkpointId);
+  res.json({ cancelados: trocaServidor.cancelar(pendentes) });
 });
 
 // Lista tudo que o master cadastrou ou já transferiu. ?statusTransferencia=estoque|pendente|aceito e ?empresaId=
