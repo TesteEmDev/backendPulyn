@@ -136,12 +136,29 @@ function colunaDeEmpresa(tabela, colunas) {
 
 // Diz se a linha pode subir para a nuvem. Sem empresa definida, sobe tudo. `linha` vazia é uma exclusão: o banco local
 // só guarda a empresa desta instalação, então a exclusão também é dela.
+//
+// Exceção: a pulseira em ESTOQUE do master que o buffet recusou ou devolveu. Ela passa a ser do master, mas a mudança
+// aconteceu aqui e a nuvem precisa saber (senão a nuvem continua achando que ela está pendente ou com o buffet).
 function podeEnviarDaEmpresa({ tabela, colunas, linha, empresaId }) {
   if (!empresaId) return true;
   const coluna = colunaDeEmpresa(tabela, colunas);
   if (!coluna) return false;
   if (!linha) return true;
-  return String(linha[coluna]) === String(empresaId);
+  if (String(linha[coluna]) === String(empresaId)) return true;
+  return tabela === 'pulseira' && linha.statusTransferencia === 'estoque';
+}
+
+// Diz se a linha que está na NUVEM deve existir no banco local desta empresa. Além do que é da empresa, o buffet recebe
+// as pulseiras que o master enviou a ele e ainda esperam o aceite: elas continuam com o dono master, mas o admin do
+// buffet precisa vê-las (e aceitar ou recusar) no servidor local.
+function chegaNaEmpresa({ tabela, colunas, linha, empresaId }) {
+  if (!linha) return false;
+  if (!empresaId) return true;
+  const coluna = colunaDeEmpresa(tabela, colunas);
+  if (coluna && String(linha[coluna]) === String(empresaId)) return true;
+  return tabela === 'pulseira'
+    && linha.statusTransferencia === 'pendente'
+    && String(linha.empresaDestinoId) === String(empresaId);
 }
 
 // Ordem para aplicar um lote de alterações no outro banco. Cada item é uma linha: { tabela, valores (chave), linha (o
@@ -172,6 +189,7 @@ module.exports = {
   aspas,
   colunaDeEmpresa,
   podeEnviarDaEmpresa,
+  chegaNaEmpresa,
   dividirEmLotes,
   linhasPorComando,
   agruparFila,
