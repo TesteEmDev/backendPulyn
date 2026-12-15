@@ -361,7 +361,9 @@ function criarSincronizador({
   // Refaz a empresa inteira a partir da nuvem, para quando a retenção já apagou alterações deste buffet. Grava o que a
   // nuvem tem, apaga aqui o que ela não tem mais, e pula linhas com alteração local ainda não enviada. Marca o cursor
   // na última alteração já confirmada (com a margem), e o puxar() segue dali.
-  async function recarregar(sch) {
+  //   apagar: false só grava (não tira daqui o que a nuvem não tem mais). É o que a recuperação automática usa quando a
+  //   recarga não foi ligada no .env: ela só traz o que falta, e nunca apaga dado.
+  async function recarregar(sch, { apagar = true } = {}) {
     const marca = (await nuvem.query(
       `SELECT "filaId", "criadoEm" FROM "sincronizacaoFila"
        WHERE "empresaId" = $1 AND "criadoEm" < now() - make_interval(secs => $2)
@@ -394,7 +396,7 @@ function criarSincronizador({
     const apagarPorTabela = new Map();
     for (const tabela of sch.ordem) {
       const d = porTabela.get(tabela);
-      if (!d) continue;
+      if (!d || !apagar) continue;
       const locais = await local.query(
         `SELECT ${d.colunasChave.map(aspas).join(', ')} FROM ${aspas(tabela)} WHERE ${filtroDaEmpresa(tabela, d.colunaEmp)}`,
         [empresaId]
@@ -406,7 +408,14 @@ function criarSincronizador({
           return !d.linhas.has(texto) && !d.pendentes.has(texto);
         }));
     }
+    // Pulseira pendente enviada pelo master: a empresa dona dela (o master) precisa existir aqui antes (chave estrangeira)
+    const donasDePulseira = porTabela.has('pulseira')
+      ? await empresasQueFaltam([...porTabela.get('pulseira').linhas.values()], sch)
+      : [];
     const gravarTudo = async (cliente) => {
+      if (donasDePulseira.length) {
+        await gravarLinhas(cliente, 'empresa', sch.colunasPorTabela.empresa, sch.colunasChave.empresa, donasDePulseira.map((i) => i.linha));
+      }
       for (const tabela of sch.ordem) {
         const d = porTabela.get(tabela);
         if (!d) continue;
@@ -471,6 +480,12 @@ function criarSincronizador({
       }
     }
   }
+
+  // A recuperação refaz a empresa inteira (lê tudo da nuvem): no máximo uma vez a cada 10 minutos, para não repetir a
+  // leitura toda a cada ciclo se o problema não for algo que ela resolva.
+  let ultimaRecuperacaoEm = 0;
+  const podeRecuperarAgora = () => agora().getTime() - ultimaRecuperacaoEm > 10 * 60 * 1000;
+  const ehErroDeChaveEstrangeira = (erro) => Boolean(erro) && erro.code === '23503';
 
   // Itens (no formato de planejarAplicacao) com as empresas donas de pulseiras que ainda não existem no banco local.
   async function empresasQueFaltam(pulseiras, sch) {
@@ -573,7 +588,7 @@ function criarSincronizador({
       // Grava antes de apagar, na ordem em que as alterações aconteceram na nuvem (planejarAplicacao). Antes apagava
       // primeiro: com uma pulseira desvinculada e a criança apagada na nuvem, a criança era apagada aqui enquanto a
       // pulseira ainda apontava para ela, o lote falhava e a puxada ficava presa nesse ponto a cada ciclo.
-      await aplicarNoLocal('puxada', (cliente) => aplicarPlano(cliente, planejarAplicacao(itens), sch), async (cliente) => {
+      const aplicarLote = () => aplicarNoLocal('puxada', (cliente) => aplicarPlano(cliente, planejarAplicacao(itens), sch), async (cliente) => {
         // Ordem antiga, de reserva: apaga os filhos antes dos pais; grava os pais antes dos filhos.
         for (const plano of [...planos].reverse()) {
           for (const parte of dividirEmLotes(plano.apagar, 500)) {
@@ -591,6 +606,20 @@ function criarSincronizador({
           [CURSOR_PUXADA, String(ultimoFilaId), CURSOR_PUXADA_EM, String(ultimaEm)]
         );
       });
+      try {
+        await aplicarLote();
+      } catch (erro) {
+        // Chave estrangeira (23503): a nuvem tem uma linha que depende de outra que este banco nunca recebeu (um evento
+        // criado na nuvem antes de a sincronização existir, por exemplo). Repetir o lote falharia para sempre e travaria
+        // tudo o que vem da nuvem. Então refaz a empresa a partir da nuvem (traz o que falta) e continua dali.
+        if (!ehErroDeChaveEstrangeira(erro) || !podeRecuperarAgora()) throw erro;
+        ultimaRecuperacaoEm = agora().getTime();
+        log.warn(`[sincronização] puxada travada por linha sem a que ela depende (${descreverErro(erro)}); `
+          + `refazendo a empresa a partir da nuvem${recarga ? '' : ' (só gravando, sem apagar nada)'}.`);
+        await recarregar(sch, { apagar: recarga });
+        log.info('[sincronização] empresa refeita a partir da nuvem; a puxada continua.');
+        continue;
+      }
       total += r.rows.length;
       if (r.rows.length < lote) break;
     }
