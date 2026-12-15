@@ -154,6 +154,51 @@ router.post('/remover', async (req, res) => {
   }
 });
 
+// Apaga de vez pulseiras que já são de um buffet (ex.: cadastrada errada, ou código que não existe mais).
+// Corpo: { itens: [{ empresaId, codigo }] }. A chave da pulseira é buffet + código, então o buffet vem junto.
+// Pulseira em uso (ligada a uma criança) não é apagada: antes é preciso soltar a criança. O front pede a confirmação.
+router.post('/excluir', async (req, res) => {
+  try {
+    const master = req.user.empresaId;
+    const itens = Array.isArray(req.body?.itens) ? req.body.itens : [];
+    if (itens.length === 0) return res.status(400).json({ error: 'Escolha ao menos uma pulseira' });
+    if (itens.length > 1000) return res.status(400).json({ error: 'Máximo de 1000 pulseiras por vez' });
+
+    const apagadas = [];
+    const emUso = [];
+    const naoEncontradas = [];
+    const buffetsAfetados = new Set();
+    await withTransaction(async (tx) => {
+      for (const item of itens) {
+        const empresaId = String(item?.empresaId || '').trim();
+        const lidos = lerCodigos([item?.codigo]);
+        const codigo = lidos.codigos?.[0];
+        if (!empresaId || !codigo) { naoEncontradas.push(String(item?.codigo || '')); continue; }
+        // Só o que já é do buffet: o estoque do master e os envios pendentes têm as suas próprias telas
+        if (empresaId === master) { naoEncontradas.push(codigo); continue; }
+        const pulseira = await tx.queryOne(
+          'SELECT codigo, status, criancaId FROM pulseira WHERE empresaId = @empresaId AND codigo = @codigo AND statusTransferencia = @aceito',
+          { empresaId, codigo, aceito: STATUS.ACEITO }
+        );
+        if (!pulseira) { naoEncontradas.push(codigo); continue; }
+        if (pulseira.status === 'em_uso' || pulseira.criancaId) { emUso.push(codigo); continue; }
+        await tx.query('DELETE FROM pulseira WHERE empresaId = @empresaId AND codigo = @codigo', { empresaId, codigo });
+        apagadas.push(codigo);
+        buffetsAfetados.add(empresaId);
+      }
+    });
+
+    if (apagadas.length > 0) {
+      console.log(`🗑️ [MASTER-PULSEIRAS] ${nomeDoMaster(req)} apagou ${apagadas.length} pulseira(s): ${apagadas.join(', ')}`);
+      if (typeof global.avisarDados === 'function') global.avisarDados(['pulseiras'], [...buffetsAfetados]);
+    }
+    res.json({ apagadas, emUso, naoEncontradas });
+  } catch (err) {
+    console.error('❌ [MASTER-PULSEIRAS] Erro ao apagar:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Totais de envios por buffet (a partir do histórico) e o que está com cada um agora
 router.get('/resumo', async (req, res) => {
   try {
