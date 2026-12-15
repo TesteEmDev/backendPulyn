@@ -54,6 +54,8 @@ DECLARE
   i integer;
   empresaAntiga text;
   empresaNova text;
+  destinoAntigo text;
+  destinoNovo text;
 BEGIN
   -- Alteração que o próprio sincronizador está aplicando (envio ou puxada): não volta para a fila.
   IF current_setting('pulyn.sync_ignorar', true) = 'on' THEN RETURN NULL; END IF;
@@ -88,6 +90,23 @@ BEGIN
     END IF;
     INSERT INTO "sincronizacaoFila" ("tabela", "operacao", "chave", "empresaId")
       VALUES (TG_TABLE_NAME, left(TG_OP, 1), chaveNova, empresaNova);
+  END IF;
+
+  -- Pulseira enviada pelo master e ainda não aceita: a linha continua com o master, mas o buffet de destino precisa
+  -- saber dela (para aceitar ou recusar no servidor local). Avisa também a fila do destino. Quando ela deixa de estar
+  -- pendente (aceita, recusada ou cancelada), o destino é avisado de novo e a puxada tira a cópia dele.
+  IF TG_TABLE_NAME = 'pulseira' THEN
+    IF antiga ->> 'statusTransferencia' = 'pendente' THEN destinoAntigo := antiga ->> 'empresaDestinoId'; END IF;
+    IF nova ->> 'statusTransferencia' = 'pendente' THEN destinoNovo := nova ->> 'empresaDestinoId'; END IF;
+    IF destinoAntigo IS NOT NULL AND destinoAntigo <> COALESCE(empresaAntiga, '') THEN
+      INSERT INTO "sincronizacaoFila" ("tabela", "operacao", "chave", "empresaId")
+        VALUES (TG_TABLE_NAME, CASE WHEN TG_OP = 'DELETE' THEN 'D' ELSE 'U' END, chaveAntiga, destinoAntigo);
+    END IF;
+    IF destinoNovo IS NOT NULL AND destinoNovo <> COALESCE(empresaNova, '')
+       AND NOT (destinoNovo IS NOT DISTINCT FROM destinoAntigo AND chaveNova = chaveAntiga) THEN
+      INSERT INTO "sincronizacaoFila" ("tabela", "operacao", "chave", "empresaId")
+        VALUES (TG_TABLE_NAME, left(TG_OP, 1), chaveNova, destinoNovo);
+    END IF;
   END IF;
 
   RETURN NULL;

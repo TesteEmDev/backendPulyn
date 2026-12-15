@@ -23,6 +23,7 @@ const {
   ehErroDeConexao,
   colunaDeEmpresa,
   podeEnviarDaEmpresa,
+  chegaNaEmpresa,
   aspas,
 } = require('./sincronizacaoSql');
 
@@ -351,6 +352,12 @@ function criarSincronizador({
     return new Set(r.rows.map((linha) => JSON.stringify(colunasChave.map((c) => String(linha.chave[c])))));
   }
 
+  // Condição SQL ($1 = empresa) das linhas que pertencem à empresa. Na pulseira inclui as pendentes enviadas a ela.
+  function filtroDaEmpresa(tabela, colunaEmp) {
+    if (tabela !== 'pulseira') return `${aspas(colunaEmp)} = $1`;
+    return `(${aspas(colunaEmp)} = $1 OR ("statusTransferencia" = 'pendente' AND "empresaDestinoId" = $1))`;
+  }
+
   // Refaz a empresa inteira a partir da nuvem, para quando a retenção já apagou alterações deste buffet. Grava o que a
   // nuvem tem, apaga aqui o que ela não tem mais, e pula linhas com alteração local ainda não enviada. Marca o cursor
   // na última alteração já confirmada (com a margem), e o puxar() segue dali.
@@ -371,7 +378,7 @@ function criarSincronizador({
       const linhas = new Map();
       for (let deslocamento = 0; ; deslocamento += 1000) {
         const r = await nuvem.query(
-          `SELECT * FROM ${aspas(tabela)} WHERE ${aspas(colunaEmp)} = $1
+          `SELECT * FROM ${aspas(tabela)} WHERE ${filtroDaEmpresa(tabela, colunaEmp)}
            ORDER BY ${colunasChave.map(aspas).join(', ')} LIMIT 1000 OFFSET $2`,
           [empresaId, deslocamento]
         );
@@ -389,7 +396,7 @@ function criarSincronizador({
       const d = porTabela.get(tabela);
       if (!d) continue;
       const locais = await local.query(
-        `SELECT ${d.colunasChave.map(aspas).join(', ')} FROM ${aspas(tabela)} WHERE ${aspas(d.colunaEmp)} = $1`,
+        `SELECT ${d.colunasChave.map(aspas).join(', ')} FROM ${aspas(tabela)} WHERE ${filtroDaEmpresa(tabela, d.colunaEmp)}`,
         [empresaId]
       );
       apagarPorTabela.set(tabela, locais.rows
@@ -463,6 +470,18 @@ function criarSincronizador({
         throw erroAntigo;
       }
     }
+  }
+
+  // Itens (no formato de planejarAplicacao) com as empresas donas de pulseiras que ainda não existem no banco local.
+  async function empresasQueFaltam(pulseiras, sch) {
+    const donos = [...new Set(pulseiras.map((p) => String(p.empresaId)).filter((id) => id !== String(empresaId)))];
+    if (!donos.length || !sch.colunasChave.empresa) return [];
+    const aqui = await local.query('SELECT "empresaId" FROM "empresa" WHERE "empresaId" = ANY($1::text[])', [donos]);
+    const jaTem = new Set(aqui.rows.map((l) => String(l.empresaId)));
+    const faltam = donos.filter((id) => !jaTem.has(id));
+    if (!faltam.length) return [];
+    const nuvemLinhas = await nuvem.query('SELECT * FROM "empresa" WHERE "empresaId" = ANY($1::text[])', [faltam]);
+    return nuvemLinhas.rows.map((linha) => ({ tabela: 'empresa', valores: [linha.empresaId], linha, primeiro: 0, ultimo: 0 }));
   }
 
   // Traz da nuvem as alterações desta empresa, na ordem em que aconteceram lá (filaId da fila da nuvem). Uma linha com
@@ -541,11 +560,13 @@ function criarSincronizador({
         const apagar = [];
         for (const info of emNuvem) {
           const linha = atuais.get(JSON.stringify(info.valores.map(String)));
-          const valeAqui = linha && podeEnviarDaEmpresa({ tabela, colunas, linha, empresaId });
+          const valeAqui = chegaNaEmpresa({ tabela, colunas, linha, empresaId });
           if (!valeAqui && adiante.has(JSON.stringify(info.valores.map(String)))) continue;
           if (valeAqui) gravar.push(linha); else apagar.push(info.valores);
           itens.push({ tabela, valores: info.valores, linha: valeAqui ? linha : null, primeiro: info.primeiro, ultimo: info.ultimo });
         }
+        // A pulseira pendente que o master enviou tem o master como dono: a empresa dele precisa existir aqui (chave estrangeira)
+        if (tabela === 'pulseira') itens.push(...await empresasQueFaltam(gravar, sch));
         planos.push({ tabela, colunas, colunasChave, gravar, apagar });
       }
 

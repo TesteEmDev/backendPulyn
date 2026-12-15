@@ -14,6 +14,7 @@ const {
   ehErroDeConexao,
   colunaDeEmpresa,
   podeEnviarDaEmpresa,
+  chegaNaEmpresa,
   planejarAplicacao,
 } = require('../utils/sincronizacaoSql');
 
@@ -181,4 +182,28 @@ test('podeEnviarDaEmpresa sobe tudo sem empresa definida e só a empresa com ela
   assert.equal(podeEnviarDaEmpresa({ tabela: 'clientes', colunas: ['clienteId'], linha: { clienteId: '1' }, empresaId: 'A' }), false, 'tabela sem vínculo não sobe');
   assert.equal(podeEnviarDaEmpresa({ tabela: 'empresas', colunas: ['id'], linha: { id: 'A' }, empresaId: 'A' }), true);
   assert.equal(podeEnviarDaEmpresa({ tabela: 'empresas', colunas: ['id'], linha: { id: 'B' }, empresaId: 'A' }), false);
+});
+
+const colunasPulseira = ['codigo', 'empresaId', 'statusTransferencia', 'empresaDestinoId'];
+const pulseira = (campos) => ({ codigo: 'X', empresaId: 'MASTER', statusTransferencia: 'estoque', empresaDestinoId: null, ...campos });
+
+test('pulseira do master recusada ou devolvida (estoque) sobe; pendente e de outro buffet não', () => {
+  const sobe = (linha) => podeEnviarDaEmpresa({ tabela: 'pulseira', colunas: colunasPulseira, linha, empresaId: 'BUFFET' });
+  assert.equal(sobe(pulseira({ empresaId: 'BUFFET', statusTransferencia: 'aceito' })), true, 'a do buffet');
+  assert.equal(sobe(pulseira({ statusTransferencia: 'estoque' })), true, 'voltou ao estoque do master');
+  assert.equal(sobe(pulseira({ statusTransferencia: 'pendente', empresaDestinoId: 'BUFFET' })), false, 'pendente só desce');
+  assert.equal(sobe(pulseira({ empresaId: 'OUTRO', statusTransferencia: 'aceito' })), false, 'de outro buffet');
+  // outra tabela não ganha a exceção
+  assert.equal(podeEnviarDaEmpresa({ tabela: 'evento', colunas: ['eventoId', 'empresaId'], linha: { empresaId: 'MASTER', statusTransferencia: 'estoque' }, empresaId: 'BUFFET' }), false);
+});
+
+test('chegaNaEmpresa: a pulseira pendente enviada ao buffet desce, o resto do master não', () => {
+  const chega = (linha, empresaId = 'BUFFET') => chegaNaEmpresa({ tabela: 'pulseira', colunas: colunasPulseira, linha, empresaId });
+  assert.equal(chega(pulseira({ empresaId: 'BUFFET', statusTransferencia: 'aceito' })), true, 'do buffet');
+  assert.equal(chega(pulseira({ statusTransferencia: 'pendente', empresaDestinoId: 'BUFFET' })), true, 'pendente para ele');
+  assert.equal(chega(pulseira({ statusTransferencia: 'pendente', empresaDestinoId: 'OUTRO' })), false, 'pendente para outro buffet');
+  assert.equal(chega(pulseira({ statusTransferencia: 'estoque' })), false, 'estoque do master (inclusive depois de recusada)');
+  assert.equal(chega(undefined), false, 'sumiu da nuvem');
+  assert.equal(chega(pulseira({ statusTransferencia: 'pendente', empresaDestinoId: 'BUFFET' }), null), true, 'sem empresa definida, tudo');
+  assert.equal(chegaNaEmpresa({ tabela: 'clientes', colunas: ['clienteId'], linha: { clienteId: '1' }, empresaId: 'BUFFET' }), false, 'tabela sem vínculo');
 });
