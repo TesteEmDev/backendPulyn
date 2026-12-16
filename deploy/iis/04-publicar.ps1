@@ -168,7 +168,8 @@ if ((Get-Website -Name $NomeSite).State -ne 'Started') { Start-Website -Name $No
 
 # Porta 80: so redireciona para o HTTPS (regra "HTTP para HTTPS" no web.config), para quem digita http:// no celular.
 # Se outro site do IIS ja usa a porta 80, nao mexemos nele: so avisa.
-$httpOcupada = Get-Website | Where-Object { $_.Name -ne $NomeSite } | ForEach-Object {
+#   Um site parado com o cadastro da porta 80 nao conta (a porta esta livre).
+$httpOcupada = Get-Website | Where-Object { $_.Name -ne $NomeSite -and $_.State -eq 'Started' } | ForEach-Object {
     $s = $_; $s.bindings.Collection | Where-Object { $_.bindingInformation -match (':' + $PortaHttp + ':') } | ForEach-Object { $s.Name }
 }
 if ($httpOcupada) {
