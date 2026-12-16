@@ -102,6 +102,7 @@ const { ensureGameWinnerBonusesSchema } = require('./migrations/gameWinnerBonuse
 const { ensureEventCheckpointHistorySchema } = require('./migrations/eventCheckpointHistory');
 const { ensurePulseiraTransferenciaSchema } = require('./migrations/pulseiraTransferencia');
 const { ensureAvatarSchema } = require('./migrations/avatar');
+const { ensureTelaoSchema } = require('./migrations/telao');
 const { ensureCompanyMapSchema, migrateExistingEventMapDataToCompanies } = require('./migrations/companyMap');
 const { ensureZoneConquestSchema } = require('./migrations/zoneConquest');
 const { ensureGameSessionsSchema } = require('./migrations/gameSessions');
@@ -2188,6 +2189,7 @@ async function startServer() {
     await ensureEventCheckpointHistorySchema();
     await ensurePulseiraTransferenciaSchema();
     await ensureAvatarSchema();
+    await ensureTelaoSchema();   // empresa.codigoTelao (link do telão); sem isto o banco local nunca teve a coluna
     await ensureCompanyMapSchema();
     await migrateExistingEventMapDataToCompanies();
     await ensureZoneConquestSchema();
