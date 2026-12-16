@@ -7,6 +7,7 @@ const { query, queryOne, allQuery } = require('../database');
 const { verifyToken, requireRole } = require('../utils/middleware');
 const { STATUS, validarNumCheck, validarNumeroPorFinalidade } = require('../utils/checkpointTransferencia');
 const { statusEfetivo } = require('../utils/statusCheckpoint');
+const { idDoUsoDoCheckpoint } = require('../utils/checkpointsDoEvento');
 
 // O banco guarda 'online' e nada o volta para 'offline': o status que a tela vê é calculado pelo último sinal da placa.
 const comStatusReal = (linha) => (linha ? { ...linha, status: statusEfetivo(linha.status, linha.ultimoVisto) } : linha);
@@ -182,7 +183,7 @@ router.patch('/:checkpointId/evento', async (req, res) => {
         `INSERT INTO eventoCheckpoint (id, empresaId, eventoId, checkpointId, numCheck, nome)
          VALUES (@id, @empresaId, @eventoId, @checkpointId, @numCheck, @nome)
          ON CONFLICT (eventoId, checkpointId) DO UPDATE SET numCheck = EXCLUDED.numCheck, nome = EXCLUDED.nome, usadoEm = CURRENT_TIMESTAMP`,
-        { id: require('uuid').v4(), empresaId: atual.empresaId || null, eventoId: atual.eventoId, checkpointId: atual.checkpointId, numCheck: atual.numCheck ?? null, nome: atual.nome ?? null }
+        { id: idDoUsoDoCheckpoint(atual.eventoId, atual.checkpointId), empresaId: atual.empresaId || null, eventoId: atual.eventoId, checkpointId: atual.checkpointId, numCheck: atual.numCheck ?? null, nome: atual.nome ?? null }
       );
     }
 
