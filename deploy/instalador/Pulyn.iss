@@ -694,7 +694,7 @@ begin
       WizardForm.FinishedLabel.Caption :=
         'O Pulyn está no ar em https://' + PaginaIp.Values[0] + #13#10#13#10 +
         'Próximos passos:' + #13#10 +
-        '1. Instale o certificado C:\Pulyn\certs\PulynCA.cer em cada tablet e celular.' + #13#10 +
+        '1. Em cada tablet e celular, abra https://' + PaginaIp.Values[0] + '/PulynCA.cer para baixar e instalar o certificado (o arquivo também está em C:\Pulyn\certs\PulynCA.cer).' + #13#10 +
         '2. Entre com o usuário da empresa (ele veio da nuvem). A sincronização com a nuvem já está ligada.' + #13#10 +
         '3. Configure as placas pelo portal delas, com o servidor https://' + PaginaIp.Values[0];
   end;

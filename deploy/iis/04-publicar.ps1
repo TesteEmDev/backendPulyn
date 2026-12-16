@@ -131,10 +131,18 @@ Escrever-Ok 'servico iniciado'
 
 # ---------------------------------------------------------------- site no IIS
 Escrever-Passo 'Copiando o frontend para o site'
-& robocopy $siteBuild $Site /MIR /XF web.config /NFL /NDL /NJH /NJS /NP | Out-Null
+& robocopy $siteBuild $Site /MIR /XF web.config PulynCA.cer /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw ('robocopy do frontend falhou (codigo ' + $LASTEXITCODE + ')') }
 $global:LASTEXITCODE = 0
 Copy-Item (Join-Path $PSScriptRoot 'web.config') (Join-Path $Site 'web.config') -Force
+# Certificado da CA (so a parte publica, sem chave privada) para baixar pelo celular em https://IP/PulynCA.cer.
+$arquivoCa = Join-Path $Certs 'PulynCA.cer'
+if (Test-Path $arquivoCa) {
+    Copy-Item $arquivoCa (Join-Path $Site 'PulynCA.cer') -Force
+    Escrever-Ok 'PulynCA.cer disponivel no site (o celular baixa em /PulynCA.cer)'
+} else {
+    Escrever-Aviso ('nao achei ' + $arquivoCa + ': rode 03-certificado.ps1 para gerar; o celular nao conseguira baixar o certificado pelo site.')
+}
 # O web.config guarda a porta do backend: mantem em sincronia com config.ps1.
 $wc = Get-Content (Join-Path $Site 'web.config') -Raw -Encoding UTF8
 Gravar-TextoUtf8 (Join-Path $Site 'web.config') ($wc.Replace('127.0.0.1:3100', '127.0.0.1:' + $PortaBackend))
@@ -232,4 +240,4 @@ Remove-Item Env:\NODE_PATH -ErrorAction SilentlyContinue
 $ip = Obter-IpLan
 Write-Host ''
 Write-Host ('Publicado. Acesse: https://' + $ip + '/') -ForegroundColor Green
-Write-Host ('Nos tablets/celulares instale antes o certificado ' + (Join-Path $Certs 'PulynCA.cer') + ' (README-IIS.md).') -ForegroundColor Yellow
+Write-Host ('Nos tablets/celulares instale antes o certificado: abra https://' + $ip + '/PulynCA.cer no aparelho (ou use ' + (Join-Path $Certs 'PulynCA.cer') + ') - README-IIS.md.') -ForegroundColor Yellow
