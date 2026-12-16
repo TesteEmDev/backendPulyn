@@ -3,9 +3,16 @@
 // Enquanto o evento acontece, o checkpoint fica nele (pontoVerificacao.eventoId). Ao encerrar o evento (ou ao mudar o
 // checkpoint de evento) o vínculo é desfeito, como nas pulseiras, e fica registrado em eventoCheckpoint quais
 // checkpoints o evento usou. Reabrir o evento devolve os que continuam livres.
-const { v4: uuidv4 } = require('uuid');
+const { v5: uuidv5 } = require('uuid');
 const { query, queryOne, allQuery, withTransaction } = require('../database');
 const { statusEfetivo } = require('./statusCheckpoint');
+
+// O id da linha de eventoCheckpoint sai do par (evento, checkpoint), sempre o mesmo. O evento é encerrado na nuvem e no
+// servidor do buffet ao mesmo tempo: com um id aleatório cada lado gravava a linha com um id diferente, o par
+// (evento, checkpoint) é único, e a sincronização nunca conseguia juntar as duas (erro uq_evento_checkpoint).
+const NAMESPACE_USO_CHECKPOINT = '3f0c1d8e-5a52-4d0e-9b57-6a1f2c9e7b10';
+const idDoUsoDoCheckpoint = (eventoId, checkpointId) =>
+  uuidv5(`${String(eventoId).toLowerCase()}|${String(checkpointId)}`, NAMESPACE_USO_CHECKPOINT);
 
 // Guarda (ou atualiza) os checkpoints que estão neste evento agora.
 async function registrarUsoDosCheckpoints(db, eventoId) {
@@ -19,7 +26,7 @@ async function registrarUsoDosCheckpoints(db, eventoId) {
       `INSERT INTO eventoCheckpoint (id, empresaId, eventoId, checkpointId, numCheck, nome)
        VALUES (@id, @empresaId, @eventoId, @checkpointId, @numCheck, @nome)
        ON CONFLICT (eventoId, checkpointId) DO UPDATE SET numCheck = EXCLUDED.numCheck, nome = EXCLUDED.nome, usadoEm = CURRENT_TIMESTAMP`,
-      { id: uuidv4(), empresaId: cp.empresaId || null, eventoId, checkpointId: cp.checkpointId, numCheck: cp.numCheck ?? null, nome: cp.nome ?? null }
+      { id: idDoUsoDoCheckpoint(eventoId, cp.checkpointId), empresaId: cp.empresaId || null, eventoId, checkpointId: cp.checkpointId, numCheck: cp.numCheck ?? null, nome: cp.nome ?? null }
     );
   }
   return linhas.length;
@@ -116,6 +123,6 @@ async function listarCheckpointsDoEvento(eventoId, empresaId) {
 }
 
 module.exports = {
-  registrarUsoDosCheckpoints, liberarCheckpointsDoEvento, liberarCheckpointsParaEvento,
+  idDoUsoDoCheckpoint, registrarUsoDosCheckpoints, liberarCheckpointsDoEvento, liberarCheckpointsParaEvento,
   restaurarCheckpointsDoEvento, listarCheckpointsDoEvento, trazerCheckpointsParaEvento, entrarNoEventoAtivo,
 };
