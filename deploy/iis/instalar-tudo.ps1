@@ -273,7 +273,7 @@ try {
     if ($atualizacao) {
         Write-Host 'Tablets, celulares e placas continuam funcionando sem mudar nada.'
     } else {
-        Write-Host ('Tablets e celulares: abra https://' + $Ip + '/PulynCA.cer no aparelho para instalar o certificado (ou use ' + (Join-Path $Certs 'PulynCA.cer') + '; guia, secao 6).')
+        Write-Host ('Tablets e celulares: abra https://' + $Ip + '/PulynCA.crt no aparelho para instalar o certificado (ou use ' + (Join-Path $Certs 'PulynCA.cer') + '; guia, secao 6).')
         Write-Host ('O IP ' + $Ip + ' precisa ficar fixo (reserva no roteador).')
         Write-Host ('Os dados da empresa ' + $env:PULYN_EMPRESA_ID + ' vieram da nuvem e a sincronizacao ja esta ligada.')
         Write-Host 'Entre com o usuario da empresa (ele veio da nuvem).'

@@ -131,15 +131,16 @@ Escrever-Ok 'servico iniciado'
 
 # ---------------------------------------------------------------- site no IIS
 Escrever-Passo 'Copiando o frontend para o site'
-& robocopy $siteBuild $Site /MIR /XF web.config PulynCA.cer /NFL /NDL /NJH /NJS /NP | Out-Null
+& robocopy $siteBuild $Site /MIR /XF web.config PulynCA.crt /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw ('robocopy do frontend falhou (codigo ' + $LASTEXITCODE + ')') }
 $global:LASTEXITCODE = 0
 Copy-Item (Join-Path $PSScriptRoot 'web.config') (Join-Path $Site 'web.config') -Force
-# Certificado da CA (so a parte publica, sem chave privada) para baixar pelo celular em https://IP/PulynCA.cer.
+# Certificado da CA (so a parte publica, sem chave privada) para baixar pelo celular em https://IP/PulynCA.crt
+# (.crt e nao .cer: o IIS manda .cer para o ASP classico, que responde text/html e o celular recusa o arquivo).
 $arquivoCa = Join-Path $Certs 'PulynCA.cer'
 if (Test-Path $arquivoCa) {
-    Copy-Item $arquivoCa (Join-Path $Site 'PulynCA.cer') -Force
-    Escrever-Ok 'PulynCA.cer disponivel no site (o celular baixa em /PulynCA.cer)'
+    Copy-Item $arquivoCa (Join-Path $Site 'PulynCA.crt') -Force
+    Escrever-Ok 'PulynCA.crt disponivel no site (o celular baixa em /PulynCA.crt)'
 } else {
     Escrever-Aviso ('nao achei ' + $arquivoCa + ': rode 03-certificado.ps1 para gerar; o celular nao conseguira baixar o certificado pelo site.')
 }
@@ -240,4 +241,4 @@ Remove-Item Env:\NODE_PATH -ErrorAction SilentlyContinue
 $ip = Obter-IpLan
 Write-Host ''
 Write-Host ('Publicado. Acesse: https://' + $ip + '/') -ForegroundColor Green
-Write-Host ('Nos tablets/celulares instale antes o certificado: abra https://' + $ip + '/PulynCA.cer no aparelho (ou use ' + (Join-Path $Certs 'PulynCA.cer') + ') - README-IIS.md.') -ForegroundColor Yellow
+Write-Host ('Nos tablets/celulares instale antes o certificado: abra https://' + $ip + '/PulynCA.crt no aparelho (ou use ' + (Join-Path $Certs 'PulynCA.cer') + ') - README-IIS.md.') -ForegroundColor Yellow
