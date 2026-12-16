@@ -72,6 +72,21 @@ FROM "sincronizacaoFila" WHERE "enviadoEm" IS NULL AND "tentativas" > 0 ORDER BY
   está na nuvem.
 - Datas e horas viajam como texto, então a precisão de microssegundos é preservada.
 
+## Puxada travada: a nuvem tem uma linha que depende de outra que o local nunca recebeu
+
+Sinal: o `puxarCursor` (em `sincronizacaoEstado`) não anda e o log repete `23503 ... viola restrição de chave
+estrangeira`. Acontece quando algo criado na nuvem **antes** de a sincronização existir (um evento, por exemplo)
+é referenciado por uma criança nova. O servidor refaz a empresa a partir da nuvem sozinho: traz o que falta e
+continua dali (no máximo uma vez a cada 10 minutos). Com `SYNC_RECARGA=0` (padrão) ele só **grava**; com
+`SYNC_RECARGA=1` ele também apaga aqui o que a nuvem não tem mais. Se mesmo assim a causa for uma tabela sem a
+coluna `empresaId` (que a recarga não cobre), o erro continua no log e é preciso corrigir à mão.
+
+## Pulseira pendente de aceite
+
+A pulseira que o master envia continua com o master como dono até o buffet aceitar. O gatilho avisa também a fila
+do buffet de **destino**, e a puxada grava essa pendente no banco local dele (com a empresa do master, que é
+copiada se não existir). Aceitar, recusar ou devolver no servidor local sobe para a nuvem.
+
 ## Desligar e remover
 
 Para parar: `SYNC_ENABLED=0` e reinicie. Para remover o mecanismo do banco local:
