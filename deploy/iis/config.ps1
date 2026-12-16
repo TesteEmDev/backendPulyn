@@ -19,6 +19,7 @@ $NomePool     = 'Pulyn'
 $NomeServico  = 'PulynBackend'
 $PortaBackend = 3100                            # so escuta em 127.0.0.1; quem fala com a rede e o IIS
 $PortaHttps   = 443
+$PortaHttp    = 80                              # so redireciona para o HTTPS (regra no web.config); quem digita http:// cai no site
 $PortaTempoReal = 8443                          # tempo real das telas direto no backend, sem passar pelo IIS (o IIS do
                                                 # Windows 10/11 so atende 10 pedidos ao mesmo tempo). .env: TEMPO_REAL_PORTA
 
