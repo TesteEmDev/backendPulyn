@@ -166,11 +166,28 @@ if ($atual -ne $cert.Thumbprint) {
 } else { Escrever-Ok 'certificado ja associado' }
 if ((Get-Website -Name $NomeSite).State -ne 'Started') { Start-Website -Name $NomeSite }
 
+# Porta 80: so redireciona para o HTTPS (regra "HTTP para HTTPS" no web.config), para quem digita http:// no celular.
+# Se outro site do IIS ja usa a porta 80, nao mexemos nele: so avisa.
+#   Um site parado com o cadastro da porta 80 nao conta (a porta esta livre).
+$httpOcupada = Get-Website | Where-Object { $_.Name -ne $NomeSite -and $_.State -eq 'Started' } | ForEach-Object {
+    $s = $_; $s.bindings.Collection | Where-Object { $_.bindingInformation -match (':' + $PortaHttp + ':') } | ForEach-Object { $s.Name }
+}
+if ($httpOcupada) {
+    Escrever-Aviso ('porta ' + $PortaHttp + ' ja e usada pelo site IIS "' + ($httpOcupada -join ', ') + '": o redirecionamento de http:// nao foi ligado.')
+} elseif (-not (Get-WebBinding -Name $NomeSite -Protocol http -Port $PortaHttp -ErrorAction SilentlyContinue)) {
+    New-WebBinding -Name $NomeSite -Protocol http -Port $PortaHttp | Out-Null
+    Escrever-Ok ('porta ' + $PortaHttp + ' (HTTP) redireciona para o HTTPS')
+}
+
 Escrever-Passo 'Firewall (somente a rede local)'
 if (-not (Get-NetFirewallRule -DisplayName 'Pulyn HTTPS' -ErrorAction SilentlyContinue)) {
     New-NetFirewallRule -DisplayName 'Pulyn HTTPS' -Direction Inbound -Protocol TCP -LocalPort $PortaHttps -Action Allow -Profile Any -RemoteAddress LocalSubnet | Out-Null
     Escrever-Ok ('porta ' + $PortaHttps + ' liberada para a sub-rede local')
 } else { Escrever-Ok 'regra ja existia' }
+if (-not (Get-NetFirewallRule -DisplayName 'Pulyn HTTP redirecionar' -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -DisplayName 'Pulyn HTTP redirecionar' -Direction Inbound -Protocol TCP -LocalPort $PortaHttp -Action Allow -Profile Any -RemoteAddress LocalSubnet | Out-Null
+    Escrever-Ok ('porta ' + $PortaHttp + ' liberada para a sub-rede local')
+}
 
 Copy-Item (Join-Path $PSScriptRoot '*') $Scripts -Recurse -Force -Exclude 'node_modules'
 
