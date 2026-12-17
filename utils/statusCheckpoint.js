@@ -25,4 +25,19 @@ async function marcarSemSinalComoOffline(query, agora = Date.now()) {
   return Number(resultado?.rowsAffected?.[0] || 0);
 }
 
-module.exports = { ONLINE_ATE_MS, statusEfetivo, marcarSemSinalComoOffline };
+// Quantos checkpoints cada empresa (buffet) tem e quantos estão ligados agora. `linhas`: { empresaId, status, ultimoVisto }.
+// Devolve um Map empresaId (minúsculo) -> { total, online }. O "ligado" segue a mesma regra das telas (statusEfetivo).
+function contarPorEmpresa(linhas, agora = Date.now()) {
+  const porEmpresa = new Map();
+  for (const linha of linhas || []) {
+    const id = String(linha.empresaId || '').trim().toLowerCase();
+    if (!id) continue;
+    const atual = porEmpresa.get(id) || { total: 0, online: 0 };
+    atual.total += 1;
+    if (statusEfetivo(linha.status, linha.ultimoVisto, agora) === 'online') atual.online += 1;
+    porEmpresa.set(id, atual);
+  }
+  return porEmpresa;
+}
+
+module.exports = { ONLINE_ATE_MS, statusEfetivo, marcarSemSinalComoOffline, contarPorEmpresa };
