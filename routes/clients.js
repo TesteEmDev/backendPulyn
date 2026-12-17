@@ -9,6 +9,7 @@ const { apagarClienteDentroDaTransacao, encerrarEventosEmAndamento, resumoDoClie
 const { verifyToken, isMaster } = require('../utils/middleware');
 const { listPlatformClients, normalizeClientText } = require('../utils/platformClients');
 const { PLAN_DEFINITIONS } = require('../utils/planDefinitions');
+const { contarPorEmpresa } = require('../utils/statusCheckpoint');
 
 // Plano informado precisa existir em planDefinitions.js (ou vir vazio, para manter/usar o padrão).
 const planoInvalido = (plan) => plan !== undefined && plan !== null && plan !== '' && !PLAN_DEFINITIONS[String(plan).trim().toLowerCase()];
@@ -37,6 +38,11 @@ router.get('/', verifyToken, async (req, res) => {
     // Une `empresa` e o cadastro legado `cliente` (ver utils/platformClients.js).
     const cliente = await listPlatformClients();
 
+    // Checkpoints de cada buffet (os que ele já aceitou) e quantos estão ligados agora (sinal nos últimos 3 min).
+    const checkpointsDosBuffets = contarPorEmpresa(await allQuery(
+      "SELECT empresaId, status, ultimoVisto FROM pontoVerificacao WHERE LOWER(COALESCE(statusTransferencia, '')) = 'aceito'"
+    ));
+
     const formatted = cliente.map((c) => ({
       id: c.id,
       name: c.name,
@@ -50,6 +56,8 @@ router.get('/', verifyToken, async (req, res) => {
         ? new Date(c.lastAccess).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
         : 'Nunca acessou',
       eventsDone: c.eventsDone,
+      checkpointsTotal: checkpointsDosBuffets.get(String(c.id).trim().toLowerCase())?.total || 0,
+      checkpointsOnline: checkpointsDosBuffets.get(String(c.id).trim().toLowerCase())?.online || 0,
       createdAt: c.createdAt ? new Date(c.createdAt).toLocaleDateString('pt-BR') : '—',
     }));
 
