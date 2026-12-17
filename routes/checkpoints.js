@@ -10,6 +10,7 @@ const { entrarNoEventoAtivo } = require('../utils/checkpointsDoEvento');
 const { getCheckpointTreasureStatus } = require('../utils/treasure');
 const { getCheckpointMonsterStatus } = require('../utils/monster');
 const { ONLINE_ATE_MS, statusEfetivo } = require('../utils/statusCheckpoint');
+const { resolverCorDaCrianca } = require('../utils/corDoDono');
 
 function sameId(left, right) {
   return left !== null && left !== undefined
@@ -301,6 +302,7 @@ router.get('/:id/territory', async (req, res) => {
         territorioTravadoAte,
         territorioCooldownAte,
         territorioDonoTimeId,
+        territorioDonosCriancaId,
         proposito
       FROM pontoVerificacao WHERE checkpointId = @id`,
       { id: req.params.id }
@@ -324,6 +326,13 @@ router.get('/:id/territory', async (req, res) => {
         `SELECT timeId, nome, cor FROM "time" WHERE timeId = @id`,
         { id: checkpoint.territorioDonoTimeId }
       );
+    }
+
+    // Zona individual: o dono é uma criança, não uma equipe. A placa só olha ownerTeam.cor para pintar o LED, então a cor da
+    // criança vai nesse mesmo campo (sem ela o LED ficava apagado depois da conquista).
+    if (!ownerTeam && checkpoint.territorioDonosCriancaId) {
+      const dono = await resolverCorDaCrianca(checkpoint.territorioDonosCriancaId);
+      if (dono && dono.cor) ownerTeam = { timeId: null, nome: dono.nome, cor: dono.cor };
     }
 
     const treasureStatus = await getCheckpointTreasureStatus(req.params.id);

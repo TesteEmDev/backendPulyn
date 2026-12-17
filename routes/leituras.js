@@ -9,6 +9,7 @@ const { empresaParaEvento } = require('../utils/acessoEventoFamilia');
 const { processParallelScan } = require('../utils/parallelGame');
 const { controleAtivo, MENSAGEM_PULSEIRA_DE_OUTRO_CLIENTE } = require('../utils/pulseiraControle');
 const { montarPontosDaPartida } = require('../utils/pontosDaPartida');
+const { resolverCorDaCrianca } = require('../utils/corDoDono');
 const {
   getActiveSession,
   processTreasureScan,
@@ -1077,6 +1078,9 @@ router.post('/', async (req, res) => {
         leituraId, uid: normalizedUid, now,
       });
 
+      // A placa pinta o LED com a cor que vem aqui (no jogo por equipe é a da equipe; no individual, a da criança)
+      const donoIndividual = await resolverCorDaCrianca(crianca.criancaId);
+
       return res.json({
         ok: true,
         registered: true,
@@ -1084,6 +1088,7 @@ router.post('/', async (req, res) => {
         braceletCode: normalizedUid,
         readingId: leituraId,
         gameMode: 'zone_conquest_individual',
+        teamColor: donoIndividual?.cor || '',
         pointsGained: scanResult.points,
         totalPoints: scanResult.totalPoints,
         checkpointsRead: scanResult.checkpointsRead,
