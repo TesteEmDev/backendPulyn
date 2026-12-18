@@ -1,5 +1,6 @@
 const { v4: uuidv4 } = require('uuid');
 const { query, queryOne, allQuery, withTransaction } = require('../database');
+const { numero, montarParticipantes } = require('./placarZonaIndividual');
 
 // ==================== HELPERS ====================
 
@@ -82,7 +83,28 @@ async function startZoneConquestIndividual(eventoId, brincadeiraId) {
     );
 
     console.log(`   ✅ Partida INDIVIDUAL criada: ${partidaId}`);
-    console.log(`   📝 Participantes serão criados sob demanda na primeira leitura`);
+    // Todas as crianças do evento entram na partida já no início, com 0 ponto: o telão mostra todo mundo (e todas as equipes)
+    // desde o começo, e não só quem já leu. Quem se cadastrar depois continua entrando sob demanda, na primeira leitura.
+    try {
+      const criancas = await allQuery(
+        'SELECT criancaId, cor FROM crianca WHERE LOWER(eventoId) = LOWER(@eventoId)',
+        { eventoId }
+      );
+      for (const c of criancas) {
+        await query(
+          `INSERT INTO zonaConquistaEstadoParticipanteIndividual
+           (id, partidaId, empresaId, eventoId, criancaId, status, checkpointsLidos, pontosTotais, ranking, cor, versao, iniciadoEm, criadoEm, atualizadoEm)
+           VALUES (@id, @partidaId, @empresaId, @eventoId, @criancaId, 'active', 0, 0, NULL, @color, 0, @agora, @agora, @agora)`,
+          {
+            id: uuidv4(), partidaId, empresaId: evento.empresaId, eventoId, criancaId: c.criancaId,
+            color: c.cor || generateColorFromId(c.criancaId), agora,
+          }
+        );
+      }
+      console.log(`   📝 ${criancas.length} participante(s) do evento já entraram na partida`);
+    } catch (err) {
+      console.warn(`   ⚠️ Não foi possível listar os participantes no início (entram na primeira leitura): ${err.message}`);
+    }
 
     return {
       partidaId: partidaId,
@@ -234,7 +256,8 @@ async function processZoneConquestIndividualScan({
     // 5. TRANSAÇÃO: INSERT scan + UPDATE participant state com VERSIONNING
     const resultado = await withTransaction(async (tx) => {
       const nextVersion = participantState.versao + 1;
-      const novosPontos = participantState.pontosTotais + pontos; // pontos já é inteiro
+      // pontosTotais é numeric(10,2): o driver devolve TEXTO ("0.00"), e texto + 10 vira "0.0010" (o total nunca saía de zero)
+      const novosPontos = numero(participantState.pontosTotais) + pontos; // pontos já é inteiro
       const novosCheckpoints = participantState.checkpointsLidos + 1;
 
       // INSERT scan
@@ -453,11 +476,12 @@ async function getZoneConquestIndividualRanking(partidaId) {
          ps.pontosTotais,
          ps.checkpointsLidos,
          ps.ranking,
-         ps.status
+         ps.status,
+         ps.cor
        FROM zonaConquistaEstadoParticipanteIndividual ps
        INNER JOIN crianca c ON c.criancaId = ps.criancaId
        WHERE ps.partidaId = @partidaId
-       ORDER BY ps.ranking ASC`,
+       ORDER BY ps.pontosTotais DESC, c.nome ASC`,
       { partidaId }
     );
 
@@ -503,15 +527,8 @@ async function getZoneConquestIndividualStatus(eventoId) {
       partidaId: partida.id,
       status: partida.status,
       version: partida.versao,
-      participants: participantes.map(p => ({
-        criancaId: p.criancaId,
-        name: p.name,
-        totalPoints: p.pontosTotais,
-        checkpointsRead: p.checkpointsLidos,
-        ranking: p.ranking,
-        color: p.color || generateColorFromId(p.criancaId), // Use stored color or generate if missing
-        status: p.status,
-      })),
+      // Pontos em número, nome, cor e posição calculada na hora (a coluna ranking nunca foi recalculada)
+      participants: montarParticipantes(participantes, generateColorFromId),
       checkpoints: allCheckpoints.map(c => ({
         id: c.checkpointId,
         participantId: c.owner_crianca_id || null,
