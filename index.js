@@ -71,6 +71,7 @@ const { ensureSessaoContaSchema } = require('./migrations/sessaoConta');
 const { ensureCodigoEmailSchema } = require('./migrations/codigoEmail');
 const { ensureCadastroFamiliaSchema } = require('./migrations/cadastroFamilia');
 const { ensureClienteUnidadeSchema } = require('./migrations/clienteUnidade');
+const { ensureMapa3dSchema } = require('./migrations/mapa3d');
 const { ensureBraceletHistorySchema } = require('./migrations/braceletHistory');
 const { ensurePerfilCriancaSchema } = require('./migrations/perfilCrianca');
 const { ensureBombaSchema } = require('./migrations/bomba');
@@ -2191,6 +2192,7 @@ async function startServer() {
     await ensureAvatarSchema();
     await ensureTelaoSchema();   // empresa.codigoTelao (link do telão); sem isto o banco local nunca teve a coluna
     await ensureCompanyMapSchema();
+    await ensureMapa3dSchema();
     await migrateExistingEventMapDataToCompanies();
     await ensureZoneConquestSchema();
     await ensureGameSessionsSchema();

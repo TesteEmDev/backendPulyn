@@ -11,6 +11,7 @@ const { getCheckpointTreasureStatus } = require('../utils/treasure');
 const { getCheckpointMonsterStatus } = require('../utils/monster');
 const { ONLINE_ATE_MS, statusEfetivo } = require('../utils/statusCheckpoint');
 const { resolverCorDaCrianca } = require('../utils/corDoDono');
+const { normalizarPosicao3d } = require('../utils/mapa3d');
 
 function sameId(left, right) {
   return left !== null && left !== undefined
@@ -596,7 +597,7 @@ router.post('/evento/:eventoId/config/:id', verifyToken, async (req, res) => {
   try {
     const { eventoId, id } = req.params;
     const empresaId = req.user.empresaId; // ✅ Pegar empresaId do token
-    const { nome, status, location, tipo, zone, ip, points, authorizedTags, mapX, mapY } = req.body;
+    const { nome, status, location, tipo, zone, ip, points, authorizedTags, mapX, mapY, mapa3dX, mapa3dY } = req.body;
 
     // ✅ Validar que o evento pertence à empresa do usuário
     const evento = await queryOne(
@@ -655,6 +656,15 @@ router.post('/evento/:eventoId/config/:id', verifyToken, async (req, res) => {
     if (mapY !== undefined) {
       updateFields.push('mapaY = @mapaY');
       params.mapaY = Number.isFinite(Number(mapY)) ? Math.round(Number(mapY)) : null;
+    }
+    // Posição sobre a maquete 3D, em % da imagem (0 a 100)
+    if (mapa3dX !== undefined) {
+      updateFields.push('mapa3dX = @mapa3dX');
+      params.mapa3dX = normalizarPosicao3d(mapa3dX);
+    }
+    if (mapa3dY !== undefined) {
+      updateFields.push('mapa3dY = @mapa3dY');
+      params.mapa3dY = normalizarPosicao3d(mapa3dY);
     }
 
     if (updateFields.length === 0) {
